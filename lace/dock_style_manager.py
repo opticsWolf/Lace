@@ -288,10 +288,17 @@ class DockStyleManager(QObject):
         signature = self._state_signature()
         if signature == self._applied_signature:
             return True
-        self._applied_signature = signature
 
         # Force a single full broadcast of all categories to ensure everything refreshes
-        self._broadcast_every_category()
+        try:
+            self._broadcast_every_category()
+        except BaseException:
+            # A subscriber raised, so the broadcast did not finish: forget the
+            # fingerprint, or the retry would be skipped as "already applied"
+            # and leave the remaining subscribers on the old theme for good.
+            self._applied_signature = None
+            raise
+        self._applied_signature = signature
 
         return True
 

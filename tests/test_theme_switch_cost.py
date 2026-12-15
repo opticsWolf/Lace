@@ -197,3 +197,32 @@ def test_menu_bar_writes_nothing_when_its_colour_did_not_move(qapp):
 
     assert not writes, "the menu bar rebuilt an unchanged stylesheet"
     window.close()
+
+
+def test_a_failed_broadcast_is_not_remembered_as_applied(qapp):
+    """A subscriber that raises must not turn the theme into a lost update.
+
+    The fingerprint is what allows the next identical apply to skip, so it has
+    to be recorded only once the broadcast actually finished.
+    """
+    class Exploding:
+        def __init__(self):
+            self.calls = 0
+            get_dock_style_manager().register(self, DockStyleCategory.TAB)
+
+        def on_style_changed(self, category, changes):
+            self.calls += 1
+            # Not RuntimeError: the dispatcher deliberately swallows that one
+            # as "the C++ object is gone".
+            raise ValueError("boom")
+
+    manager = get_dock_style_manager()
+    spy = Exploding()
+    try:
+        with pytest.raises(ValueError):
+            _apply("light")
+        with pytest.raises(ValueError):
+            _apply("light")
+        assert spy.calls == 2, "the retry was skipped as already applied"
+    finally:
+        manager.unregister(spy)
