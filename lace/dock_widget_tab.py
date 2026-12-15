@@ -103,6 +103,7 @@ class DockWidgetTab(QFrame, DockStyled):
         self._applied_close_qss: Optional[str] = None
         self._applied_close_icon_key: Optional[tuple] = None
         self._applied_icon_key: Optional[tuple] = None
+        self._applied_font_key: Optional[tuple] = None
         self.setAttribute(Qt.WA_Hover, True)
 
         self._create_layout()
@@ -878,17 +879,33 @@ class DockWidgetTab(QFrame, DockStyled):
         The bold weight depends on the active state, so this also runs from
         :meth:`set_active_tab` — but only when the theme actually distinguishes
         the two weights.
+
+        Keyed on the tokens that feed the font rather than on the resulting
+        ``QFont``: a theme apply reaches this once per subscribed category, and
+        the whole body — building the font, two font comparisons and the
+        ``update_cramped_minimum()`` relayout query at the end — is dead work
+        when none of those tokens moved.  Text and icon changes still reach
+        ``update_cramped_minimum()`` directly, from ``set_text`` and
+        ``update_icon``, so nothing is skipped that could change the layout.
         """
         if styles is None:
             styles = self._style_mgr.get_all(DockStyleCategory.TAB)
-        font = self.font()
-        font.setFamily(styles.get("font_family", "Segoe UI"))
-        font.setPointSize(styles.get("font_size", 10))
         weight = styles.get(
             "active_font_weight" if self._is_active_tab else "font_weight", "normal")
+        italic = bool(styles.get("font_italic", False))
+        underline = bool(styles.get("font_underline", False))
+        key = (styles.get("font_family", "Segoe UI"),
+               styles.get("font_size", 10), weight, italic, underline)
+        if key == self._applied_font_key:
+            return
+        self._applied_font_key = key
+
+        font = self.font()
+        font.setFamily(key[0])
+        font.setPointSize(key[1])
         font.setBold(weight in ("bold", 700))
-        font.setItalic(bool(styles.get("font_italic", False)))
-        font.setUnderline(bool(styles.get("font_underline", False)))
+        font.setItalic(italic)
+        font.setUnderline(underline)
         if font != self.font():
             self.setFont(font)
         if self._title_label is not None and self._title_label.font() != font:
