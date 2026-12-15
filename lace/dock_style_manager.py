@@ -253,12 +253,45 @@ class DockStyleManager(QObject):
             self._suppress_signals = False
 
         # Force a single full broadcast of all categories to ensure everything refreshes
-        for category in DockStyleCategory:
-            qt_changes = self.get_all(category)
-            self._notify_subscribers(category, qt_changes)
+        self._broadcast_every_category()
 
         return True
-    
+
+    def _broadcast_every_category(self) -> None:
+        """Tell every subscriber once that the whole theme changed.
+
+        A subscriber is registered for the categories it *reads*, so a widget
+        reading PANEL and CORE used to be called twice per switch — once per
+        category — and one registered for eight categories eight times.  The
+        ones that debounce (``DockStyled.on_style_changed``) turned the extra
+        calls into a cheap flag test, but a subscriber that restyles
+        immediately (``DockMenuBarStyler``) rebuilt the same stylesheet and
+        palette once per category, and every caller paid for the per-category
+        ``get_all()`` copies in between.
+
+        So: gather the subscribers first, then dispatch one call each, with the
+        changes of every category it subscribed to merged into one dict.  The
+        ``category`` handed to a multi-category subscriber is the first one it
+        registered for — a category it asked for, and one whose tokens are in
+        the merged dict.  ``style_changed`` keeps its per-category emission, so
+        signal consumers see exactly what they saw before.
+        """
+        pending: Dict[int, list] = {}
+        for category in DockStyleCategory:
+            qt_changes = self.get_all(category)
+            self.style_changed.emit(category, qt_changes)
+            for subscriber in list(self._subscribers[category]):
+                key = id(subscriber)
+                entry = pending.get(key)
+                if entry is None:
+                    # The dict holds the subscriber alive for the duration of
+                    # the broadcast, so id() cannot be recycled mid-loop.
+                    pending[key] = [subscriber, category, dict(qt_changes)]
+                else:
+                    entry[2].update(qt_changes)
+        for subscriber, category, changes in pending.values():
+            self._dispatch(subscriber, category, changes)
+
     def register(self, subscriber: Any, category: DockStyleCategory) -> None:
         self._subscribers[category].add(subscriber)
         
@@ -340,23 +373,28 @@ class DockStyleManager(QObject):
         """Internal helper to safely broadcast updates to all listeners."""
         self.style_changed.emit(category, changes)
         for subscriber in list(self._subscribers[category]):
-            # Guard against dead C++ objects
-            if isinstance(subscriber, QObject):
-                try:
-                    _ = subscriber.objectName()
-                except RuntimeError:
-                    continue
+            self._dispatch(subscriber, category, changes)
+
+    def _dispatch(self, subscriber: Any, category: DockStyleCategory,
+                  changes: Dict[str, Any]) -> None:
+        """Hand one category's changes to one subscriber, guarding dead objects."""
+        # Guard against dead C++ objects
+        if isinstance(subscriber, QObject):
             try:
-                if hasattr(subscriber, 'on_style_changed'):
-                    subscriber.on_style_changed(category, changes)
-                elif hasattr(subscriber, 'refresh_style'):
-                    subscriber.refresh_style()
-            except RuntimeError as e:
-                # Only the deleted-C++-object case is swallowed.  A blanket
-                # ``except Exception`` here turned every bug in a
-                # refresh_style() into a log line and a widget that quietly
-                # kept its old colours; those propagate now.
-                logger.error(f"Subscriber notification failed: {e}")
+                _ = subscriber.objectName()
+            except RuntimeError:
+                return
+        try:
+            if hasattr(subscriber, 'on_style_changed'):
+                subscriber.on_style_changed(category, changes)
+            elif hasattr(subscriber, 'refresh_style'):
+                subscriber.refresh_style()
+        except RuntimeError as e:
+            # Only the deleted-C++-object case is swallowed.  A blanket
+            # ``except Exception`` here turned every bug in a
+            # refresh_style() into a log line and a widget that quietly
+            # kept its old colours; those propagate now.
+            logger.error(f"Subscriber notification failed: {e}")
 
 # Convenience Functions
 def get_dock_style_manager() -> DockStyleManager:
