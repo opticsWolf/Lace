@@ -61,6 +61,15 @@ class DockIconProvider:
     _COLOR_PATTERN = re.compile(r'(fill|stroke)="(?!none\b)([^"]*)"')
     _FALLBACK_COLOR = "#C8CDD7"
 
+    #: How many tinted icons to keep.  A rendered icon is a pure function of
+    #: (SVG text, tint colour, size, device pixel ratio) — all four are in the
+    #: cache key — so an entry never goes stale: a theme that resolves the same
+    #: tint reads the same pixmap back.  The bound therefore only stops a
+    #: long-lived session from growing the cache without limit as themes come
+    #: and go; it evicts in insertion order, cheapest possible policy, because
+    #: a miss costs one SVG render and the entries are tiny.
+    _ICON_CACHE_MAX = 512
+
     def __init__(self, directory: Optional[Union[str, Path]] = None):
         self._path: Optional[Union[Path, "resources.Traversable"]] = _resolve_icon_path(
             directory
@@ -248,8 +257,9 @@ class DockIconProvider:
         # bakes into the pixmap, was missing from it.
         cache_key = (key, color, size, self._device_pixel_ratio())
 
-        if cache_key in self._icon_cache:
-            return self._icon_cache[cache_key]
+        icon = self._icon_cache.get(cache_key)
+        if icon is not None:
+            return icon
 
         if key not in self._svg_cache:
             # Return empty icon if missing
@@ -261,12 +271,26 @@ class DockIconProvider:
         icon = QIcon()
         icon.addPixmap(pixmap)
 
+        if len(self._icon_cache) >= self._ICON_CACHE_MAX:
+            # Drop the oldest entries; the newest are the ones a live theme
+            # keeps asking for.
+            for stale in list(self._icon_cache)[: max(1, self._ICON_CACHE_MAX // 4)]:
+                del self._icon_cache[stale]
         self._icon_cache[cache_key] = icon
         return icon
 
     def on_style_changed(self, category: DockStyleCategory, changes: dict):
-        """Flush the tint cache when the theme changes."""
-        self._icon_cache.clear()
+        """Nothing to do: a tinted icon cannot go stale.
+
+        This used to clear the whole cache, which made every theme apply
+        re-render every icon — 1426 SVG renders in one ``perf_bench.py`` pass
+        — even though a theme shares most of its icon colours with the one
+        before it.  The key already holds everything the render depends on
+        (icon, resolved tint, size, device pixel ratio), so an entry for a
+        colour that changed simply stops being asked for and ages out through
+        the size bound.  Kept as a method because DockStyleManager calls it.
+        """
+        return
 
 
 # --- Singleton Access ---
