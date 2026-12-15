@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QBoxLayout, QFrame, QLabel, QMenu, QSizePolicy, QW
 from lace.util import start_drag_distance
 from lace.enums import DragState, DockFlags, DockWidgetArea, DockWidgetFeature, WidgetState
 from lace.eliding_label import ElidingLabel
-from lace.dock_paint import paint_tab_cached
+from lace.dock_paint import paint_tab
 from lace.dock_chrome import (ChromeToolButton, blend_colors as _blend_colors,
                               resolve_tab_outline_color,
                               resolve_title_bar_bottom_rule,
@@ -905,7 +905,7 @@ class DockWidgetTab(QFrame, DockStyled):
         else:
             fill = self._bg_normal
         p = QPainter(self)
-        paint_tab_cached(
+        paint_tab(
             p, QRectF(self.rect()),
             bg=fill, radius=self._radius,
             indicator=self._indicator if self._is_active_tab else None,
