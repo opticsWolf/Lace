@@ -502,7 +502,8 @@ class DockAreaTabBar(QScrollArea, DockStyled):
                 DockAreaTabBar { background: transparent; border: none; }
                 QWidget#tabsContainerWidget { background: transparent; }
             """)
-        self.viewport().setAutoFillBackground(False)
+        if self.viewport().autoFillBackground():
+            self.viewport().setAutoFillBackground(False)
         self.apply_cramped_minimums()
 
 

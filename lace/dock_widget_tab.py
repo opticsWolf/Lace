@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QBoxLayout, QFrame, QLabel, QMenu, QSizePolicy, QW
 from lace.util import start_drag_distance
 from lace.enums import DragState, DockFlags, DockWidgetArea, DockWidgetFeature, WidgetState
 from lace.eliding_label import ElidingLabel
-from lace.dock_paint import paint_tab
+from lace.dock_paint import paint_tab_cached
 from lace.dock_chrome import (ChromeToolButton, blend_colors as _blend_colors,
                               resolve_tab_outline_color,
                               resolve_title_bar_bottom_rule,
@@ -740,10 +740,16 @@ class DockWidgetTab(QFrame, DockStyled):
         return indicator, text_color, rule_width, rule_color, outline, icon_color
 
     def _apply_text_color(self, text_color: Optional[QColor]) -> None:
-        """Set the label colour, skipping the stylesheet when it is unchanged.
+        """Paint the label's text in *text_color*, skipping an unchanged colour.
 
-        ``setStyleSheet`` forces an unpolish/repolish of the label, so this
-        guard is what makes the focus path cheap enough to run on every click.
+        The colour goes through the palette's ``WindowText`` role only.  A
+        ``color:`` stylesheet used to be set on the label as well, and it was
+        pure duplication — ``QLabel`` draws its text with
+        ``palette().windowText()``, which is the role set here, so the sheet and
+        the palette resolved to the same colour by construction.  What the sheet
+        did add was an unpolish/repolish of the label on every call, the most
+        expensive routine operation Qt offers, on a path that also runs on every
+        focus change and tab switch.
         """
         if text_color is None or self._title_label is None:
             return
@@ -753,7 +759,6 @@ class DockWidgetTab(QFrame, DockStyled):
         pal = self._title_label.palette()
         pal.setColor(QPalette.WindowText, text_color)
         self._title_label.setPalette(pal)
-        self._title_label.setStyleSheet(f"color: {text_color.name()};")
 
     def refresh_focus_tint(self) -> None:
         """Cheap path: recompute only the focus-dependent colours and repaint.
@@ -795,8 +800,14 @@ class DockWidgetTab(QFrame, DockStyled):
         self._radius = styles.get("corner_radius", 0)
         self._outline_width = styles.get("border_width", 0.0)
 
-        self.setAutoFillBackground(False)
-        self.setAttribute(Qt.WA_StyledBackground, False)
+        # Both are one-way state, and both cost a style repolish even when they
+        # change nothing: a theme apply reaches this method once per category
+        # round, so re-asserting them every time was a per-theme repolish of
+        # every tab for no pixel in return.
+        if self.autoFillBackground():
+            self.setAutoFillBackground(False)
+        if self.testAttribute(Qt.WA_StyledBackground):
+            self.setAttribute(Qt.WA_StyledBackground, False)
 
         # 2. Label colour via palette; close-button hover painted.  The tab
         #    itself still carries no stylesheet (its painted background must not
@@ -894,7 +905,7 @@ class DockWidgetTab(QFrame, DockStyled):
         else:
             fill = self._bg_normal
         p = QPainter(self)
-        paint_tab(
+        paint_tab_cached(
             p, QRectF(self.rect()),
             bg=fill, radius=self._radius,
             indicator=self._indicator if self._is_active_tab else None,
