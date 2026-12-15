@@ -397,6 +397,10 @@ class DockStyleManager(QObject):
             self.generation += 1
 
             if not self._suppress_signals:
+                # The screen now differs from the last applied theme, so a
+                # later apply_theme_dict() must broadcast even if it lands
+                # on that same theme again.
+                self._applied_signature = None
                 qt_changes = {k: self.get(category, k) for k in changed}
                 self._notify_subscribers(category, qt_changes)
                     

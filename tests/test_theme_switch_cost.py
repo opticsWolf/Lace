@@ -199,6 +199,20 @@ def test_menu_bar_writes_nothing_when_its_colour_did_not_move(qapp):
     window.close()
 
 
+def test_reapplying_after_a_token_update_notifies(spy_factory):
+    """``update()`` moves the screen off the applied theme, so re-applying
+    that theme must broadcast again to put the widgets back."""
+    manager = get_dock_style_manager()
+    _apply("light")
+    spy = spy_factory(DockStyleCategory.TAB)
+    radius = manager.get(DockStyleCategory.TAB, "corner_radius")
+    manager.update(DockStyleCategory.TAB, corner_radius=radius + 7)
+    spy.calls.clear()
+    _apply("light")
+    assert spy.calls, "re-applying the theme after update() notified nobody"
+    assert manager.get(DockStyleCategory.TAB, "corner_radius") == radius
+
+
 def test_a_failed_broadcast_is_not_remembered_as_applied(qapp):
     """A subscriber that raises must not turn the theme into a lost update.
 
