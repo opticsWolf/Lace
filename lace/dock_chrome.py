@@ -14,8 +14,8 @@ from PySide6.QtCore import Qt, QEvent, QObject, QPoint, QRectF, QSize, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QAbstractButton, QFrame, QSizePolicy, QToolButton, QWidget
 
-from lace.dock_paint import (ChromeTokens, corner_cap_path, paint_corner_cap,
-                             paint_panel_bg, paint_panel_border)
+from lace.dock_paint import (ChromeTokens, paint_corner_cap, paint_panel_bg,
+                             paint_panel_border, rounded_corner_cap, rounded_path)
 from lace.dock_theme import DEFAULT_ICON_SIZE
 from lace.util import start_drag_distance
 
@@ -288,12 +288,18 @@ class ChromeToolButton(QToolButton):
         super().__init__(parent)
         self.setAutoRaise(True)
         self._hover_bg: Optional[QColor] = None
+        self._hover_pressed: Optional[QColor] = None
         self._hover_radius: float = 3.0
         self._hovered = False
 
     def set_hover_chrome(self, hover_bg: Optional[QColor], radius: float) -> None:
         self._hover_bg = hover_bg
         self._hover_radius = max(0.0, radius)
+        # Pressed continues the hover's contrasting direction 0.03 further
+        # (theme-consistent, unlike a flat dark wash); hover is 0.10.  Derived
+        # once here rather than per paint: it costs three colour conversions.
+        self._hover_pressed = (None if hover_bg is None
+                               else _contrast_step(hover_bg, 0.03))
         self.update()
 
     def set_hovered(self, on: bool) -> None:
@@ -313,14 +319,12 @@ class ChromeToolButton(QToolButton):
         pressed = self.isDown()
         if (self.isEnabled() and (self._hovered or pressed)
                 and self._hover_bg is not None and self._hover_bg.alpha() > 0):
+            fill = (self._hover_pressed or self._hover_bg) if pressed else self._hover_bg
             p = QPainter(self)
             p.setRenderHint(_AA, True)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(self.rect()), self._hover_radius, self._hover_radius)
-            # Pressed continues the hover's contrasting direction 0.03 further
-            # (theme-consistent, unlike a flat dark wash); hover is 0.10.
-            fill = _contrast_step(self._hover_bg, 0.03) if pressed else self._hover_bg
-            p.fillPath(path, fill)
+            # The outline is the same every hover of the same button; the
+            # cache hands back a copy, so nothing here can corrupt it.
+            p.fillPath(rounded_path(QRectF(self.rect()), self._hover_radius), fill)
             p.end()
         super().paintEvent(event)   # icon (and menu arrow) draw on top
 
@@ -430,6 +434,12 @@ class CornerCap(QWidget):
         self._shape = shape
 
     def restack(self) -> None:
+        """Cover the parent and stay above it, and repaint there.
+
+        The repaint is not redundant even when the geometry already matches:
+        this is also the call that repaints the cap after a theme change, when
+        the backdrop colour behind the corners is what moved.
+        """
         self.setGeometry(self.parentWidget().rect())
         self.raise_()
         self.update()
@@ -454,7 +464,12 @@ class _ChromeBorderOverlay(QWidget):
         self._cap = QPainterPath()
 
     def _cap_path(self) -> QPainterPath:
-        """The region outside the card's outer edge, cached per size and shape."""
+        """The region outside the card's outer edge, cached per size and shape.
+
+        Cached twice over: :func:`rounded_corner_cap` keeps the boolean
+        subtraction, which is what makes the shape expensive, and this keeps
+        the answer on the widget so a repaint at the same size costs nothing.
+        """
         c = self._parent._chrome
         o = 0.0
         if c.border_width > 0:
@@ -465,11 +480,8 @@ class _ChromeBorderOverlay(QWidget):
                 o = min(0.5, max(0.0, float(side or 0.0)))
         key = (self.size(), c.radius, o)
         if key != self._cap_key:
-            rect = QRectF(self.rect())
-            keep = QPainterPath()
-            r = max(0.0, c.radius - o)
-            keep.addRoundedRect(rect.adjusted(o, o, -o, -o), r, r)
-            self._cap_key, self._cap = key, corner_cap_path(rect, keep)
+            self._cap_key = key
+            self._cap = rounded_corner_cap(QRectF(self.rect()), c.radius, inset=o)
         return self._cap
 
     def paintEvent(self, event) -> None:

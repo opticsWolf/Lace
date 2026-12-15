@@ -26,7 +26,8 @@ from lace.enums import (DockWidgetFeature, WidgetState, ToggleViewActionMode,
                     InsertMode)
 from lace.util import find_parent, emit_top_level_event_for_widget
 from lace.dock_chrome import CornerCap, backdrop_color, has_native_child
-from lace.dock_paint import bottom_rounded_path, chrome_content_margin, corner_cap_path
+from lace.dock_paint import (bottom_rounded_path, chrome_content_margin,
+                             rounded_corner_cap)
 
 if TYPE_CHECKING:
     from lace import DockAreaWidget, DockManager, DockWidgetTab
@@ -694,9 +695,12 @@ class DockWidget(QFrame, DockStyled):
             return None
         key = (geo, radius)
         if key != self._cap_key:
-            rect = QRectF(geo)
             self._cap_key = key
-            self._cap = corner_cap_path(rect, bottom_rounded_path(rect, radius))
+            # Only the bottom two corners are rounded here, and the cap is
+            # cached by size, so a resize does one boolean subtraction per
+            # distinct size instead of one per frame.
+            self._cap = rounded_corner_cap(QRectF(geo), radius,
+                                           corners=("bottom_left", "bottom_right"))
         return self._cap, backdrop_color(self)
 
     def _resolve_corner_clip(self) -> str:
