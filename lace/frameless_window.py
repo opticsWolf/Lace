@@ -364,7 +364,9 @@ class LaceStandardTitleBar(StandardTitleBar):
                 bg = sm.get(DockStyleCategory.TITLE_BAR, "bg_normal")
         except Exception:
             bg = None
-        fill = QColor(bg) if bg is not None else self.palette().window()
+        # A QColor either way: palette().window() is a QBrush, which has no
+        # alpha() for the opaque test below.
+        fill = QColor(bg) if bg is not None else self.palette().window().color()
         try:
             painter = QPainter(self)
             painter.fillRect(self.rect(), fill)
