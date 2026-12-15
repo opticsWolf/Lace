@@ -154,6 +154,17 @@ def _coerce(schema: Any, key: str, value: Any) -> Any:
     return value
 
 
+@lru_cache(maxsize=None)
+def _field_names(schema_type: type) -> tuple:
+    """The field names of a schema, in declaration order.
+
+    Used to fingerprint the live theme (see
+    :meth:`DockStyleManager._state_signature`), which runs once per theme
+    apply, so the field walk itself is done once per schema type.
+    """
+    return tuple(f.name for f in fields(schema_type))
+
+
 def _create_default_schema(category: DockStyleCategory) -> Any:
     schema = _SCHEMA_MAP[category]()
     defaults = default_theme_tokens()
@@ -209,6 +220,9 @@ class DockStyleManager(QObject):
         # The preset last applied by name, "default" at start-up, None after
         # a theme dict of unknown origin.
         self.current_theme: Optional[str] = DEFAULT_THEME_ALIAS
+        # Fingerprint of the token state the subscribers were last told about;
+        # None until the first apply, so that one always broadcasts.
+        self._applied_signature: Optional[tuple] = None
 
     def _reset_to_defaults(self) -> None:
         """Resets all schemas back to the default theme (see set_default_theme)."""
@@ -236,11 +250,30 @@ class DockStyleManager(QObject):
         self.current_theme = theme_name
         return ok
 
+    def _state_signature(self) -> tuple:
+        """A value fingerprint of every token in every category.
+
+        Token values are compared, not object ids: a ``QColor`` read out of a
+        schema is the live object, and two applies build new ones for the same
+        colour, so identity would report a difference on every pass.
+        """
+        return tuple(
+            (category, tuple(getattr(self._schemas[category], name)
+                             for name in _field_names(type(self._schemas[category]))))
+            for category in DockStyleCategory
+        )
+
     def apply_theme_dict(self, theme_data: Dict[DockStyleCategory, Dict[str, Any]]) -> bool:
         """
         Applies a complete theme dict (``{DockStyleCategory: {token: value}}``) such as
         those produced by :func:`dock_theme.build_theme` or ``load_theme_json``.
         Resets to defaults before applying overrides so that missing keys revert cleanly.
+        Re-applying the theme that is already live notifies nobody: every
+        subscriber would rebuild the same sheet, palette and icons, and the
+        window would repaint to the same pixels.  That is a common path — a
+        settings dialog re-applying the current preset, or ``ThemeManager``
+        syncing on every OS ``PaletteChange`` — so the whole broadcast is
+        skipped when the resulting tokens are the ones already applied.
         """
         self.current_theme = None  # apply_theme names it again afterwards
         # Suppress signals during the piecemeal update
@@ -251,6 +284,11 @@ class DockStyleManager(QObject):
                 self.update(category, **changes)
         finally:
             self._suppress_signals = False
+
+        signature = self._state_signature()
+        if signature == self._applied_signature:
+            return True
+        self._applied_signature = signature
 
         # Force a single full broadcast of all categories to ensure everything refreshes
         self._broadcast_every_category()
