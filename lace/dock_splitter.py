@@ -35,6 +35,8 @@ _EV_HOVER_MOVE = QEvent.Type.HoverMove
 _EV_HOVER_ENTER = QEvent.Type.HoverEnter
 _EV_HOVER_LEAVE = QEvent.Type.HoverLeave
 _EV_UNGRAB_MOUSE = QEvent.Type.UngrabMouse
+_EV_STYLE_CHANGE = QEvent.Type.StyleChange
+_EV_FONT_CHANGE = QEvent.Type.FontChange
 _SIZE_ALL_CURSOR = Qt.CursorShape.SizeAllCursor
 _SPLIT_H_CURSOR = Qt.CursorShape.SplitHCursor
 _SPLIT_V_CURSOR = Qt.CursorShape.SplitVCursor
@@ -66,6 +68,14 @@ class DockSplitterHandle(QSplitterHandle, DockStyled):
 
     #: The handle that started the active junction drag (for cleanup).
     _active_drag_owner: Optional['DockSplitterHandle'] = None
+
+    #: Cached ``sizeHint()`` and the orientation/width it was computed for;
+    #: see that method.  Class-level so it is readable during ``__init__``,
+    #: before the instance dictionary exists -- Qt can ask for the hint while
+    #: the handle is being constructed.
+    _hint: Optional[QSize] = None
+    _hint_orientation: Optional[Qt.Orientation] = None
+    _hint_width: Optional[int] = None
 
     def __init__(self, orientation: Qt.Orientation, parent: 'DockSplitter'):
         super().__init__(orientation, parent)
@@ -316,7 +326,19 @@ class DockSplitterHandle(QSplitterHandle, DockStyled):
         self._total_width = styles.get("total_width", 6)
         self._handle_margin = styles.get("handle_margin", 4)  # <--- Load the margin
 
+        self._invalidate_size_hint()
         self.update()
+
+    def _invalidate_size_hint(self) -> None:
+        """Drop the cached hint; the next ``sizeHint()`` recomputes it."""
+        self._hint = None
+
+    def changeEvent(self, event: QEvent):
+        """A restyle or a font change can move the base hint the style gives."""
+        kind = event.type()
+        if kind is _EV_STYLE_CHANGE or kind is _EV_FONT_CHANGE:
+            self._invalidate_size_hint()
+        super().changeEvent(event)
 
     def enterEvent(self, event: QEvent):
         """Triggered when the mouse hovers over the resize handle."""
@@ -331,13 +353,37 @@ class DockSplitterHandle(QSplitterHandle, DockStyled):
         super().leaveEvent(event)
 
     def sizeHint(self) -> QSize:
-        """Sets the physical layout width of the splitter."""
-        size = super().sizeHint()
-        if self.orientation() is _HORIZONTAL:
-            size.setWidth(self._total_width)
+        """Sets the physical layout width of the splitter.
+
+        ``QSplitterHandle.sizeHint`` asks the style what a handle is -- two
+        virtual calls that come back into Python, each building its enum
+        argument -- and Qt asks every handle for it on every layout pass: 48k
+        calls in one 100-frame resize of the benchmark's 12-panel layout, and
+        the profile charged ~0.95 s to them.
+
+        The answer only changes with the orientation, the theme's
+        ``total_width``, or something the style reports (its
+        ``PM_SplitterWidth``/``CT_Splitter`` answers, a restyle, a font
+        change).  Those last ones all arrive through ``refresh_style`` and
+        ``changeEvent``, which drop the cache; the first two are part of the
+        key.  A fresh ``QSize`` goes back on every call, so a caller cannot
+        mutate the cached one.
+        """
+        orientation = self.orientation()
+        width = self._total_width
+        hint = self._hint
+        if (hint is not None and orientation is self._hint_orientation
+                and width == self._hint_width):
+            return QSize(hint)
+        hint = super().sizeHint()
+        if orientation is _HORIZONTAL:
+            hint.setWidth(width)
         else:
-            size.setHeight(self._total_width)
-        return size
+            hint.setHeight(width)
+        self._hint = hint
+        self._hint_orientation = orientation
+        self._hint_width = width
+        return QSize(hint)
 
     def paintEvent(self, event):
         """Paints a themed rounded-cap handle centered within a wider gap."""
@@ -396,6 +442,18 @@ class DockSplitter(QSplitter):
     def createHandle(self) -> QSplitterHandle:
         """Overrides default handle creation to inject our themed handle."""
         return DockSplitterHandle(self.orientation(), self)
+
+    def setHandleWidth(self, width: int) -> None:
+        """Keep the handles' cached ``sizeHint`` in step with the-style width.
+
+        ``QSplitterHandle.sizeHint`` starts from the splitter's handle width,
+        so a change here invalidates every handle's cache.
+        """
+        super().setHandleWidth(width)
+        for index in range(self.count()):
+            handle = self.handle(index)
+            if isinstance(handle, DockSplitterHandle):
+                handle._invalidate_size_hint()
 
     def has_visible_content(self) -> bool:
         """
