@@ -1159,6 +1159,19 @@ class SidebarManager(QObject):
             return None
 
 
+#: Event types the two application-wide filters below care about, and the
+#: mouse button they look for, taken out of the enum namespaces once.
+#:
+#: An event type is a singleton enum member, so ``is`` tests exactly what
+#: ``==`` did; it also avoids the short-form lookup (``QEvent.MouseMove``) and
+#: the hash a set or dict membership would need.  These filters see every
+#: event in the application, so that per-event cost matters.
+_EV_MOUSE_BUTTON_PRESS = QEvent.Type.MouseButtonPress
+_EV_MOUSE_MOVE = QEvent.Type.MouseMove
+_EV_MOUSE_BUTTON_RELEASE = QEvent.Type.MouseButtonRelease
+_MOUSE_BUTTON_LEFT = Qt.MouseButton.LeftButton
+
+
 class ClickOutsideFilter(QObject):
     """Detect clicks outside overlay safely handling application popups."""
     def __init__(self, manager: SidebarManager, parent: QObject = None):
@@ -1166,19 +1179,20 @@ class ClickOutsideFilter(QObject):
         self._manager = manager
     
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseButtonPress:
-            overlay = self._manager._overlay
-            if overlay.isVisible():
-                # Prevent hiding if a menu/combobox dropdown is actively open
-                if QApplication.activePopupWidget():
-                    return False
-                    
-                global_pos = (event.globalPosition().toPoint()
-                             if hasattr(event, 'globalPosition')
-                             else event.globalPos())
-                             
-                if not self._hit_test(global_pos):
-                    self._manager.close_overlay()
+        if event.type() is not _EV_MOUSE_BUTTON_PRESS:
+            return False
+        overlay = self._manager._overlay
+        if overlay.isVisible():
+            # Prevent hiding if a menu/combobox dropdown is actively open
+            if QApplication.activePopupWidget():
+                return False
+
+            global_pos = (event.globalPosition().toPoint()
+                         if hasattr(event, 'globalPosition')
+                         else event.globalPos())
+
+            if not self._hit_test(global_pos):
+                self._manager.close_overlay()
         return False
     
     def _hit_test(self, global_pos: QPoint) -> bool:
@@ -1205,11 +1219,13 @@ class FloatingDragTracker(QObject):
         QApplication.instance().installEventFilter(self)
     
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseMove:
-            if self._floating_widget and self._floating_widget.isVisible():
-                self._floating_widget.move_floating()
-        elif event.type() == QEvent.MouseButtonRelease:
-            if event.button() == Qt.LeftButton:
+        kind = event.type()
+        if kind is _EV_MOUSE_MOVE:
+            widget = self._floating_widget
+            if widget is not None and widget.isVisible():
+                widget.move_floating()
+        elif kind is _EV_MOUSE_BUTTON_RELEASE:
+            if event.button() is _MOUSE_BUTTON_LEFT:
                 QApplication.instance().removeEventFilter(self)
                 self.deleteLater()
         return False

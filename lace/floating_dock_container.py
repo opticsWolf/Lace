@@ -31,6 +31,14 @@ logger = logging.getLogger(__name__)
 
 _z_order_counter = 0
 
+#: Event types :meth:`FloatingDockContainer.eventFilter` reacts to, taken out
+#: of ``QEvent`` once.  That filter can sit on the application, so it must not
+#: re-resolve them -- or the short-form aliases, which build the member -- for
+#: every event.  An event type is a singleton enum member, so ``is`` tests
+#: exactly what ``==`` did.
+_EV_MOUSE_MOVE = QEvent.Type.MouseMove
+_EV_MOUSE_BUTTON_RELEASE = QEvent.Type.MouseButtonRelease
+
 
 class FloatingDockContainer(FloatingContainerBehaviour, QWidget, DockStyled):
     """Floating dock container on a native OS window frame.
@@ -381,6 +389,11 @@ class FloatingDockContainer(FloatingContainerBehaviour, QWidget, DockStyled):
         return super().event(e)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # One enum construction for the whole filter: this object can sit on
+        # the application and see every event the app delivers.  An event
+        # type is a singleton member, so ``is`` tests exactly what ``==`` did.
+        kind = event.type()
+
         # --- Permanent path: chromeless resize on macOS / Linux --------------
         if self._permanent_filter_installed:
             if self._handle_resize_event(watched, event):
@@ -388,10 +401,10 @@ class FloatingDockContainer(FloatingContainerBehaviour, QWidget, DockStyled):
 
         # --- Existing drag / float handling goes here ------------------------
         # Dynamically clear synthetic release block upon actual mouse movement
-        if event.type() == QEvent.MouseMove:
+        if kind is _EV_MOUSE_MOVE:
             self._ignore_synthetic_release = False
-            
-        if event.type() == QEvent.MouseButtonRelease:
+
+        if kind is _EV_MOUSE_BUTTON_RELEASE:
             
             if getattr(self, '_ignore_synthetic_release', False):
                 # A release that arrives while the synthetic-release guard is
