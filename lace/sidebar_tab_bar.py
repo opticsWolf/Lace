@@ -755,6 +755,13 @@ class SideTabBar(QFrame, DockStyled):
         # width is mirrored into the outer layout margin so it reserves the same
         # 1px content inset the old QSS `border` did — content must not shift.
         self._bg_color = s.get("bg_color")
+        # paintEvent fills the whole rect with this one colour (no rounded
+        # corners, no translucency), so Qt may skip painting whatever is
+        # behind the bar.  Tied to the colour actually being opaque: a theme
+        # with a translucent bar has to composite, so the hint goes back off.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent,
+                           self._bg_color is not None
+                           and self._bg_color.alpha() == 255)
         self._border_color = s.get("border_color")
         self._border_w = s.get("border_width", 1.0)
         reserve = round(self._border_w)

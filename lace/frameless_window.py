@@ -364,15 +364,21 @@ class LaceStandardTitleBar(StandardTitleBar):
                 bg = sm.get(DockStyleCategory.TITLE_BAR, "bg_normal")
         except Exception:
             bg = None
+        fill = QColor(bg) if bg is not None else self.palette().window()
         try:
             painter = QPainter(self)
-            if bg is not None:
-                painter.fillRect(self.rect(), QColor(bg))
-            else:
-                painter.fillRect(self.rect(), self.palette().window())
+            painter.fillRect(self.rect(), fill)
             painter.end()
         except (RuntimeError, TypeError, ValueError):
             pass
+        # This bar is one flat fill of its whole rect, so an opaque colour
+        # means nothing behind it needs painting.  Set from the colour in use,
+        # so a translucent theme keeps compositing.
+        if fill.alpha() == 255:
+            if not self.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent):
+                self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        elif self.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent):
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
         super().paintEvent(event)
 
     # -- button state ----------------------------------------------------
