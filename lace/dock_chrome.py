@@ -19,6 +19,12 @@ from lace.dock_paint import (ChromeTokens, corner_cap_path, paint_corner_cap,
 from lace.dock_theme import DEFAULT_ICON_SIZE
 from lace.util import start_drag_distance
 
+#: Chrome buttons repaint on every hover, press and theme change -- sixteen
+#: thousand times in one ``perf_bench.py`` pass -- and the short form
+#: ``QPainter.Antialiasing`` resolves the member out of its namespace on each
+#: access.  Resolved once here instead.
+_AA = QPainter.RenderHint.Antialiasing
+
 
 class DragDetector(QObject):
     """Emits :attr:`drag_started` once the pointer moves past the drag
@@ -39,14 +45,15 @@ class DragDetector(QObject):
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         t = event.type()
-        if t == QEvent.MouseButtonPress and event.button() == self._button:
+        if (t is QEvent.Type.MouseButtonPress
+                and event.button() is self._button):
             self._press_pos = event.globalPosition().toPoint()
-        elif t == QEvent.MouseMove and self._press_pos is not None:
+        elif t is QEvent.Type.MouseMove and self._press_pos is not None:
             moved = (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
             if moved >= start_drag_distance():
                 pos, self._press_pos = self._press_pos, None
                 self.drag_started.emit(pos)
-        elif t in (QEvent.MouseButtonRelease, QEvent.Leave):
+        elif t is QEvent.Type.MouseButtonRelease or t is QEvent.Type.Leave:
             self._press_pos = None
         return False  # never consume — observers only
 
@@ -307,7 +314,7 @@ class ChromeToolButton(QToolButton):
         if (self.isEnabled() and (self._hovered or pressed)
                 and self._hover_bg is not None and self._hover_bg.alpha() > 0):
             p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(_AA, True)
             path = QPainterPath()
             path.addRoundedRect(QRectF(self.rect()), self._hover_radius, self._hover_radius)
             # Pressed continues the hover's contrasting direction 0.03 further
@@ -391,7 +398,7 @@ def backdrop_color(widget: QWidget) -> QColor:
         c = fill() if fill is not None else None
         if c is not None and c.alpha() == 255:
             return QColor(c)
-        if w.isWindow() and w.testAttribute(Qt.WA_TranslucentBackground):
+        if w.isWindow() and w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
             return QColor(0, 0, 0, 0)
         if w.autoFillBackground() or w.isWindow():
             return w.palette().color(w.backgroundRole())
@@ -581,7 +588,9 @@ class ChromeFrame(QFrame):
 
     def childEvent(self, event) -> None:
         super().childEvent(event)
-        if event.type() in (QEvent.ChildAdded, QEvent.ChildPolished) and hasattr(self, "_border_overlay") and self._border_overlay is not None:
+        kind = event.type()
+        if ((kind is QEvent.Type.ChildAdded or kind is QEvent.Type.ChildPolished)
+                and getattr(self, "_border_overlay", None) is not None):
             if event.child() is not self._border_overlay:
                 self._border_overlay.raise_()
 

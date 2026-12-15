@@ -344,12 +344,13 @@ class FloatingDockContainer(FloatingContainerBehaviour, QWidget, DockStyled):
 
     def changeEvent(self, event: QEvent):
         super().changeEvent(event)
-        if (event.type() == QEvent.ActivationChange) and self.isActiveWindow():
+        kind = event.type()
+        if kind is QEvent.Type.ActivationChange and self.isActiveWindow():
             logger.debug('FloatingWidget.changeEvent QEvent.ActivationChange')
             global _z_order_counter
             _z_order_counter += 1
             self._z_order_index = _z_order_counter
-        if event.type() == QEvent.WindowStateChange and self._dock_container:
+        if kind is QEvent.Type.WindowStateChange and self._dock_container:
             # Update maximize/restore icon when the OS window state changes
             for dock_area in self._dock_container.opened_dock_areas():
                 dock_area._update_title_bar_button_states()
@@ -366,22 +367,25 @@ class FloatingDockContainer(FloatingContainerBehaviour, QWidget, DockStyled):
     def event(self, e: QEvent) -> bool:
         """Handle native (OS) title-bar drag lifecycle (path B)."""
         state = getattr(self, '_dragging_state', DragState.inactive)
+        # One enum construction per event; an event type is a singleton
+        # member, so ``is`` tests what ``==`` did.
+        etype = e.type()
         if state == DragState.inactive:
-            if e.type() == QEvent.NonClientAreaMouseButtonPress:
-                logger.debug('FloatingWidget.event Event.NonClientAreaMouseButtonPress %s', e.type())
+            if etype is QEvent.Type.NonClientAreaMouseButtonPress:
+                logger.debug('FloatingWidget.event Event.NonClientAreaMouseButtonPress %s', etype)
                 self._set_state(DragState.mouse_pressed)
         elif state == DragState.mouse_pressed:
-            if e.type() == QEvent.NonClientAreaMouseButtonDblClick:
+            if etype is QEvent.Type.NonClientAreaMouseButtonDblClick:
                 logger.debug('FloatingWidget.event QEvent.NonClientAreaMouseButtonDblClick')
                 self._set_state(DragState.inactive)
-            elif e.type() == QEvent.Resize:
+            elif etype is QEvent.Type.Resize:
                 if not self.isMaximized():
                     self._set_state(DragState.inactive)
-            elif e.type() == QEvent.NonClientAreaMouseButtonRelease:
+            elif etype is QEvent.Type.NonClientAreaMouseButtonRelease:
                 # Add safety net so non-drag clicks don't leave window stuck in mouse_pressed
                 self._set_state(DragState.inactive)
         elif state == DragState.floating_widget:
-            if e.type() == QEvent.NonClientAreaMouseButtonRelease:
+            if etype is QEvent.Type.NonClientAreaMouseButtonRelease:
                 logger.debug('FloatingWidget.event QEvent.NonClientAreaMouseButtonRelease')
                 self._set_state(DragState.inactive)
                 QTimer.singleShot(0, self._finalize_drag)
@@ -415,7 +419,7 @@ class FloatingDockContainer(FloatingContainerBehaviour, QWidget, DockStyled):
                 # keeps a stale mouse grab / drag state that would eat the
                 # next click — e.g. the first press of a double-click on the
                 # main window title bar ("stale" double-click-to-maximize).
-                if QApplication.mouseButtons() == Qt.NoButton:
+                if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
                     logger.debug("[FDC] Swallowed release with button up — "
                                  "real release, finalizing drag")
                     self._end_swallowed_release()

@@ -392,7 +392,7 @@ class LaceStandardTitleBar(StandardTitleBar):
         clears it by accident, which made this intermittent rather than
         permanent.  Clearing it here does not depend on that side effect.
         """
-        if (event.type() == QEvent.MouseButtonRelease
+        if (event.type() is QEvent.Type.MouseButtonRelease
                 and isinstance(watched, TitleBarButton)):
             watched.setState(TitleBarButtonState.HOVER if watched.underMouse()
                              else TitleBarButtonState.NORMAL)

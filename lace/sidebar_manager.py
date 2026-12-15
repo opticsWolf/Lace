@@ -510,13 +510,14 @@ class SidebarManager(QObject):
         # Syncing on Show/Hide follows the overlay's actual visibility —
         # including animation-delayed hides — whatever path showed or hid it.
         if watched is self._overlay:
-            if event.type() == QEvent.Enter:
+            kind = event.type()
+            if kind is _EV_ENTER:
                 self._hover_controller.on_overlay_enter()
-            elif event.type() == QEvent.Leave:
+            elif kind is _EV_LEAVE:
                 self._hover_controller.on_overlay_leave()
-            elif event.type() == QEvent.Show:
+            elif kind is _EV_SHOW:
                 self._keyboard.set_escape_enabled(True)
-            elif event.type() == QEvent.Hide:
+            elif kind is _EV_HIDE:
                 self._hover_controller.on_overlay_hidden()
                 self._keyboard.set_escape_enabled(False)
         return False
@@ -1169,6 +1170,10 @@ class SidebarManager(QObject):
 _EV_MOUSE_BUTTON_PRESS = QEvent.Type.MouseButtonPress
 _EV_MOUSE_MOVE = QEvent.Type.MouseMove
 _EV_MOUSE_BUTTON_RELEASE = QEvent.Type.MouseButtonRelease
+_EV_ENTER = QEvent.Type.Enter
+_EV_LEAVE = QEvent.Type.Leave
+_EV_SHOW = QEvent.Type.Show
+_EV_HIDE = QEvent.Type.Hide
 _MOUSE_BUTTON_LEFT = Qt.MouseButton.LeftButton
 
 

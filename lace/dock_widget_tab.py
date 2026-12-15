@@ -222,13 +222,13 @@ class DockWidgetTab(QFrame, DockStyled):
             self._start_floating(DragState.inactive)
 
     def mousePressEvent(self, ev: QMouseEvent):
-        if ev.button() == Qt.LeftButton:
+        if ev.button() is Qt.MouseButton.LeftButton:
             ev.accept()
             self._drag_start_mouse_position = ev.position().toPoint()
             self._drag_state = DragState.mouse_pressed
             self.clicked.emit()
             return
-        elif ev.button() == Qt.MiddleButton:
+        elif ev.button() is Qt.MouseButton.MiddleButton:
             if self._test_config_flag(DockFlags.middle_mouse_button_closes_tab) and self.is_closable():
                 ev.accept()
                 self.close_requested.emit()
@@ -236,7 +236,7 @@ class DockWidgetTab(QFrame, DockStyled):
         super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev: QMouseEvent):
-        if ev.button() == Qt.MiddleButton:
+        if ev.button() is Qt.MouseButton.MiddleButton:
             ev.accept()
             return
         if self._is_dragging_state(DragState.tab) and self._dock_area:
@@ -247,7 +247,7 @@ class DockWidgetTab(QFrame, DockStyled):
         super().mouseReleaseEvent(ev)
 
     def mouseMoveEvent(self, ev: QMouseEvent):
-        if (not (ev.buttons() & Qt.LeftButton)
+        if (not (ev.buttons() & Qt.MouseButton.LeftButton)
                 or self._is_dragging_state(DragState.inactive)):
             self._drag_state = DragState.inactive
             return super().mouseMoveEvent(ev)
@@ -661,7 +661,7 @@ class DockWidgetTab(QFrame, DockStyled):
         return bool(self._dock_widget and (self._dock_widget.features() & DockWidgetFeature.closable))
 
     def event(self, e: QEvent) -> bool:
-        if e.type() == QEvent.ToolTipChange and self._title_label is not None:
+        if e.type() is QEvent.Type.ToolTipChange and self._title_label is not None:
             text = self.toolTip()
             self._title_label.setToolTip(text)
             if self._icon_label is not None:
@@ -916,7 +916,7 @@ class DockWidgetTab(QFrame, DockStyled):
             # Flat, not Qt's default square cap: a square cap runs half a pen
             # width past each end, which would put the line back over the very
             # edges the inset below keeps it clear of.
-            pen.setCapStyle(Qt.FlatCap)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             p.setPen(pen)
             r = QRectF(self.rect())
             y = r.bottom() - self._bottom_rule_width / 2.0

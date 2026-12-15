@@ -395,7 +395,7 @@ class SideBarTitleBar(QFrame, DockStyled):
         from lace.dock_paint import top_rounded_path
         bg = self._bg_color
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if bg is not None and bg.alpha() > 0:
             top_radius = self._top_radius
             if top_radius > 0:

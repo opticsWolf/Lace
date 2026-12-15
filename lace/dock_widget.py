@@ -555,7 +555,7 @@ class DockWidget(QFrame, DockStyled):
             self.set_toolbar_floating_style(is_large_context)
 
     def event(self, e: QEvent) -> bool:
-        if e.type() == QEvent.WindowTitleChange:
+        if e.type() is QEvent.Type.WindowTitleChange:
             title = self.windowTitle()
             if self._tab_widget:
                 self._tab_widget.set_text(title)
@@ -650,7 +650,7 @@ class DockWidget(QFrame, DockStyled):
     def paintEvent(self, event) -> None:
         from PySide6.QtGui import QPainter
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         bg = self.palette().color(QPalette.ColorRole.Window)
         if bg.alpha() > 0:
             if getattr(self, "_bottom_radius", 0.0) > 0.0:

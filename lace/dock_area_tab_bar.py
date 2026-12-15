@@ -323,7 +323,7 @@ class DockAreaTabBar(QScrollArea, DockStyled):
             ev (QMouseEvent): The mouse event.
         """
         # Let the parent (DockAreaTitleBar) handle left clicks for dragging
-        if ev.button() == Qt.LeftButton:
+        if ev.button() is Qt.MouseButton.LeftButton:
             ev.ignore()
             return
         super().mousePressEvent(ev)
@@ -338,7 +338,7 @@ class DockAreaTabBar(QScrollArea, DockStyled):
         Args:
             ev (QMouseEvent): The mouse event.
         """
-        if ev.button() == Qt.LeftButton:
+        if ev.button() is Qt.MouseButton.LeftButton:
             ev.ignore()
             return
         super().mouseReleaseEvent(ev)
@@ -354,7 +354,7 @@ class DockAreaTabBar(QScrollArea, DockStyled):
             ev (QMouseEvent): The mouse event.
         """
         # Ignore move events so they bubble up to the title bar's drag logic
-        if ev.buttons() & Qt.LeftButton:
+        if ev.buttons() & Qt.MouseButton.LeftButton:
             ev.ignore()
             return
         super().mouseMoveEvent(ev)
@@ -369,7 +369,7 @@ class DockAreaTabBar(QScrollArea, DockStyled):
         Args:
             event (QMouseEvent): The mouse event.
         """
-        if event.button() == Qt.LeftButton:
+        if event.button() is Qt.MouseButton.LeftButton:
             event.ignore()
             return
         super().mouseDoubleClickEvent(event)
@@ -444,15 +444,16 @@ class DockAreaTabBar(QScrollArea, DockStyled):
     def eventFilter(self, tab: QObject, event: QEvent) -> bool:
         result = super().eventFilter(tab, event)
         if isinstance(tab, DockWidgetTab):
-            if event.type() == QEvent.Wheel:
+            kind = event.type()
+            if kind is QEvent.Type.Wheel:
                 # The wheel lands on the tab, not the scroll viewport.  Forward
                 # it here so hovering a tab scrolls exactly like hovering the
                 # empty strip or the scroll arrows.
                 self.wheelEvent(event)
                 return event.isAccepted()
-            if event.type() == QEvent.Hide:
+            if kind is QEvent.Type.Hide:
                 self.tab_closed.emit(self._tabs_layout.indexOf(tab))
-            elif event.type() == QEvent.Show:
+            elif kind is QEvent.Type.Show:
                 self.tab_opened.emit(self._tabs_layout.indexOf(tab))
         return result
 

@@ -70,7 +70,7 @@ class _ActiveEdge(QWidget):
         if self._color is None or self._width <= 0:
             return
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect())
         # Clipped to the bar's own rounded top, so the strip follows the card.
         strip = QPainterPath()
@@ -683,7 +683,7 @@ class DockAreaTitleBar(QFrame, DockStyled):
     def paintEvent(self, event):
         bg = self._bg_color
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         radius = self._top_radius
         path = top_rounded_path(QRectF(self.rect()), radius)
 
@@ -698,7 +698,7 @@ class DockAreaTitleBar(QFrame, DockStyled):
                 inset = bw / 2.0
                 stroke_path = top_rounded_path(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), max(0.0, radius - inset))
                 p.setPen(QPen(bc, bw))
-                p.setBrush(Qt.NoBrush)
+                p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawPath(stroke_path)
             elif bb > 0:
                 p.setPen(QPen(bc, bb))
@@ -822,7 +822,7 @@ class DockAreaTitleBar(QFrame, DockStyled):
         return True
 
     def mousePressEvent(self, ev: QMouseEvent):
-        if ev.button() == Qt.LeftButton:
+        if ev.button() is Qt.MouseButton.LeftButton:
             ev.accept()
             self._drag_start_mouse_position = ev.position().toPoint()
             self._drag_state = DragState.mouse_pressed
@@ -835,7 +835,8 @@ class DockAreaTitleBar(QFrame, DockStyled):
         super().mouseReleaseEvent(ev)
 
     def mouseMoveEvent(self, ev: QMouseEvent):
-        if not (ev.buttons() & Qt.LeftButton) or self._is_dragging_state(DragState.inactive):
+        if (not (ev.buttons() & Qt.MouseButton.LeftButton)
+                or self._is_dragging_state(DragState.inactive)):
             self._drag_state = DragState.inactive
             return super().mouseMoveEvent(ev)
 

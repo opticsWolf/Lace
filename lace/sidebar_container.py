@@ -136,7 +136,7 @@ class SideBarContainer(QFrame, DockStyled):
             parent.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj == self.parentWidget() and event.type() == QEvent.Resize:
+        if obj == self.parentWidget() and event.type() is QEvent.Type.Resize:
             if self.isVisible():
                 # Clamp size_hint if it exceeds new maximums after resize
                 if self._area in (DockWidgetArea.left, DockWidgetArea.right):
@@ -628,11 +628,11 @@ class SideBarContainer(QFrame, DockStyled):
         
         if self._is_in_resize_zone(ev.position().toPoint()):
             if self._area in (DockWidgetArea.left, DockWidgetArea.right):
-                self.setCursor(Qt.SizeHorCursor)
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
             else:
-                self.setCursor(Qt.SizeVerCursor)
+                self.setCursor(Qt.CursorShape.SizeVerCursor)
         else:
-            self.setCursor(Qt.ArrowCursor)
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         
         super().mouseMoveEvent(ev)
     
@@ -690,7 +690,7 @@ class SideBarContainer(QFrame, DockStyled):
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QPainterPath, QPen
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         r = QRectF(self.rect())
         radius = self._corner_radius
