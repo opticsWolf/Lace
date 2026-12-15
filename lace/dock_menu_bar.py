@@ -53,6 +53,9 @@ class DockMenuBarStyler:
         self._parent = parent
         self._menu_bar = menu_bar
         self._style_mgr = get_dock_style_manager()
+        #: ``(sheet, palette)`` last written to the bar, so a notification that
+        #: carries the same colours writes nothing.  None until the first pass.
+        self._applied = None
 
         for category in self._STYLE_CATEGORIES:
             self._style_mgr.register(self, category)
@@ -75,6 +78,9 @@ class DockMenuBarStyler:
     def menu_bar(self, mb: QMenuBar) -> None:
         """Replace the menu bar and re-apply the current theme."""
         self._menu_bar = mb
+        # A different widget has been styled by nobody: the cache describes the
+        # bar that just left, so it must not suppress the first pass on this one.
+        self._applied = None
         self.refresh_style()
 
     def refresh_style(self) -> None:
@@ -92,9 +98,7 @@ class DockMenuBarStyler:
             return
 
         bg_hex = to_qcolor(bg).name()
-        self._menu_bar.setStyleSheet(
-            f"QMenuBar {{ background: {bg_hex}; border: none; }}"
-        )
+        sheet = f"QMenuBar {{ background: {bg_hex}; border: none; }}"
 
         # Any QSS on a menu bar makes Qt ignore the palette Window role,
         # but hovered/pressed items still come from the palette.  QSS
@@ -102,6 +106,17 @@ class DockMenuBarStyler:
         # explicitly from the current theme to avoid a one-theme lag.
         palette = build_dock_palette(is_panel=False)
         palette.setColor(QPalette.ColorRole.Window, to_qcolor(bg))
+
+        # Both carries are derived from tokens, and this styler is subscribed to
+        # two categories, so a change to either one reached it with the same
+        # background.  Re-applying anyway re-copies the sheet into every action
+        # of the bar and repolishes it; the pair is compared instead.
+        applied = self._applied
+        if applied is not None and applied[0] == sheet and applied[1] == palette:
+            return
+        self._applied = (sheet, QPalette(palette))
+
+        self._menu_bar.setStyleSheet(sheet)
         self._menu_bar.setPalette(palette)
 
 

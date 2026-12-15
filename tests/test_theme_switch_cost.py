@@ -164,3 +164,36 @@ def test_font_tokens_are_what_the_tab_font_follows(qapp, make_desk):
     # The same values again must not drop the tab back to the previous font.
     tab.refresh_style()
     assert tab._title_label.font().pointSize() == 17
+
+
+def test_menu_bar_writes_nothing_when_its_colour_did_not_move(qapp):
+    """A CORE change the bar does not read must not rebuild its sheet.
+
+    DockMenuBarStyler reads SIDEBAR.bg_color and CORE.canvas_bg, but it is
+    registered for both categories, so it hears about every CORE change:
+    without a cache each one re-copied the sheet into every menu action and
+    repolished the bar.
+    """
+    from PySide6.QtWidgets import QMainWindow, QMenuBar
+
+    from lace.dock_menu_bar import DockMenuBarStyler
+
+    window = QMainWindow()
+    bar = QMenuBar(window)
+    window.setMenuBar(bar)
+    DockMenuBarStyler(bar, window)
+    qapp.processEvents()
+
+    writes = []
+    original = bar.setStyleSheet
+    bar.setStyleSheet = lambda qss: (writes.append(qss), original(qss))[1]
+    try:
+        # Colour tokens the menu bar's background is not built from.
+        get_dock_style_manager().update(
+            DockStyleCategory.CORE, border_color=[1, 2, 3, 255], splitter_length=60)
+        qapp.processEvents()
+    finally:
+        bar.setStyleSheet = original
+
+    assert not writes, "the menu bar rebuilt an unchanged stylesheet"
+    window.close()
