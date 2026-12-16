@@ -401,10 +401,24 @@ class SideBarContainer(QFrame, DockStyled):
         interrupted by a second open/close, or a hide — comes through here, so
         the effect cannot be left off.
         """
-        if not sliding:
-            self._shadow.setEnabled(True)
+        enabled = not sliding
+        if self._shadow.isEnabled() == enabled:
             return
-        self._shadow.setEnabled(False)
+        # The shadow is painted outside the panel's own rect (blur plus
+        # offset), and Qt only repaints that rect when the effect toggles,
+        # so the parent must repaint the margin or the old shadow stays
+        # behind as a mark.
+        self._repaint_shadow_margin()
+        self._shadow.setEnabled(enabled)
+        self._repaint_shadow_margin()
+
+    def _repaint_shadow_margin(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        offset = self._shadow.offset()
+        m = int(self._shadow.blurRadius()) + int(max(abs(offset.x()), abs(offset.y()))) + 1
+        parent.update(self.geometry().adjusted(-m, -m, m, m))
 
     def _on_anim_finished(self):
         self._set_shadow_for_slide(False)
