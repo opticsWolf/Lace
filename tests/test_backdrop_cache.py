@@ -107,3 +107,30 @@ def test_the_walk_still_reports_the_painting_ancestor(qapp):
     parent.setPalette(pal)
     child = QWidget(parent)
     assert backdrop_color(child) == QColor("#204060")
+
+
+def test_reparenting_a_chrome_widget_drops_the_memo(qapp):
+    """Docking a panel elsewhere (another area, a floating window) moves what
+    is behind it without any theme or palette change."""
+    from lace.dock_chrome import ChromeFrame
+
+    def host(colour):
+        w = QWidget()
+        w.setAutoFillBackground(True)
+        pal = QPalette(w.palette())
+        pal.setColor(QPalette.ColorRole.Window, QColor(colour))
+        w.setPalette(pal)
+        return w
+
+    class Painted(QWidget):
+        """A host that paints its own fill, as chrome does: same palette."""
+        def chrome_fill(self):
+            return QColor("#602040")
+
+    first = host("#204060")
+    second = Painted()
+    second.setPalette(first.palette())
+    frame = ChromeFrame(first)
+    assert backdrop_color(frame) == QColor("#204060")
+    frame.setParent(second)
+    assert backdrop_color(frame) == QColor("#602040")

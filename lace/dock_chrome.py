@@ -31,6 +31,9 @@ _AA = QPainter.RenderHint.Antialiasing
 #: bump it on their own ``PaletteChange``.
 _BACKDROP_GENERATION = 0
 
+#: Change events that move what is behind a widget without a theme apply.
+_BACKDROP_MOVES = frozenset((QEvent.Type.PaletteChange, QEvent.Type.ParentChange))
+
 
 def invalidate_backdrop_cache() -> None:
     """Forget every :func:`backdrop_color` answer cached on a widget."""
@@ -590,8 +593,9 @@ class ChromeFrame(QFrame):
     def changeEvent(self, event) -> None:
         # The backdrop a cap paints is an ancestor's colour, and a palette
         # change (the host app restyling itself, a palette set on a parent)
-        # moves it without a theme apply.
-        if event.type() is QEvent.Type.PaletteChange:
+        # moves it without a theme apply; so does docking it under a new
+        # parent (another area, a floating window) with the same palette.
+        if event.type() in _BACKDROP_MOVES:
             invalidate_backdrop_cache()
         super().changeEvent(event)
 

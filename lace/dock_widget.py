@@ -25,8 +25,8 @@ from lace.dock_theme import DockStyleCategory, resolve_dock_colors, build_dock_p
 from lace.enums import (DockWidgetFeature, WidgetState, ToggleViewActionMode,
                     InsertMode)
 from lace.util import find_parent, emit_top_level_event_for_widget
-from lace.dock_chrome import (CornerCap, backdrop_color, has_native_child,
-                              invalidate_backdrop_cache)
+from lace.dock_chrome import (_BACKDROP_MOVES, CornerCap, backdrop_color,
+                              has_native_child, invalidate_backdrop_cache)
 from lace.dock_paint import (bottom_rounded_path, chrome_content_margin,
                              rounded_corner_cap)
 
@@ -668,8 +668,9 @@ class DockWidget(QFrame, DockStyled):
     def changeEvent(self, event) -> None:
         # The backdrop its corner cap paints is an ancestor's colour, so a
         # palette change under it (a host app restyling, a parent's palette)
-        # invalidates the memoised answer even without a theme apply.
-        if event.type() is QEvent.Type.PaletteChange:
+        # invalidates the memoised answer even without a theme apply, and so
+        # does a reparent (docked elsewhere, floated) under the same palette.
+        if event.type() in _BACKDROP_MOVES:
             invalidate_backdrop_cache()
         super().changeEvent(event)
 
