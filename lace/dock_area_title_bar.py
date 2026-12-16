@@ -15,7 +15,7 @@ import logging
 
 import shiboken6
 
-from PySide6.QtCore import QPoint, QPointF, Qt, QTimer, Signal, QSize, QRectF
+from PySide6.QtCore import QMargins, QPoint, QPointF, Qt, QTimer, Signal, QSize, QRectF
 from PySide6.QtGui import QAction, QColor, QCursor, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QBoxLayout, QFrame, QMenu, QSizePolicy,
                                QToolButton, QWidget)
@@ -173,8 +173,8 @@ class DockAreaTitleBar(QFrame, DockStyled):
         self._tabs_menu_button.setAutoRaise(True)
         self._tabs_menu_button.setPopupMode(QToolButton.InstantPopup)
         # Use dock_icon for proper Normal/Disabled state handling
-        self._tabs_menu_button.setIcon(dock_icon("tabs_menu", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
-        self._tabs_menu_button.setToolTip("Menu")
+        self._set_icon(self._tabs_menu_button, dock_icon("tabs_menu", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_tooltip(self._tabs_menu_button, "Menu")
 
         self._tabs_menu = QMenu(self._tabs_menu_button)
         self._tabs_menu.setToolTipsVisible(True)
@@ -192,9 +192,9 @@ class DockAreaTitleBar(QFrame, DockStyled):
         self._pin_button = ChromeToolButton()
         self._pin_button.setObjectName("pinButton")
         self._pin_button.setAutoRaise(True)
-        self._pin_button.setToolTip("Pin to Sidebar")
+        self._set_tooltip(self._pin_button, "Pin to Sidebar")
         # Use dock_icon for proper Normal/Disabled state handling
-        self._pin_button.setIcon(dock_icon("pin", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._pin_button, dock_icon("pin", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._pin_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self._top_layout.addWidget(self._pin_button, 0)
         self._pin_button.clicked.connect(self.on_pin_button_clicked)
@@ -205,8 +205,8 @@ class DockAreaTitleBar(QFrame, DockStyled):
         self._maximize_button = ChromeToolButton()
         self._maximize_button.setObjectName("maximizeButton")
         self._maximize_button.setAutoRaise(True)
-        self._maximize_button.setToolTip("Maximize")
-        self._maximize_button.setIcon(dock_icon("maximize", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_tooltip(self._maximize_button, "Maximize")
+        self._set_icon(self._maximize_button, dock_icon("maximize", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._maximize_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self._top_layout.addWidget(self._maximize_button, 0)
         self._maximize_button.clicked.connect(self.on_maximize_button_clicked)
@@ -218,9 +218,9 @@ class DockAreaTitleBar(QFrame, DockStyled):
         self._undock_button = ChromeToolButton()
         self._undock_button.setObjectName("undockButton")
         self._undock_button.setAutoRaise(True)
-        self._undock_button.setToolTip("Float")
+        self._set_tooltip(self._undock_button, "Float")
         # Use dock_icon for proper Normal/Disabled state handling
-        self._undock_button.setIcon(dock_icon("float", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._undock_button, dock_icon("float", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._undock_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self._top_layout.addWidget(self._undock_button, 0)
         self._undock_button.clicked.connect(self.on_undock_button_clicked)
@@ -230,12 +230,12 @@ class DockAreaTitleBar(QFrame, DockStyled):
         self._close_button.setObjectName("closeButton")
         self._close_button.setAutoRaise(True)
         # Use dock_icon for proper Normal/Disabled state handling
-        self._close_button.setIcon(dock_icon("close", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._close_button, dock_icon("close", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
 
         if self._test_config_flag(DockFlags.dock_area_close_button_closes_tab):
-            self._close_button.setToolTip("Close")
+            self._set_tooltip(self._close_button, "Close")
         else:
-            self._close_button.setToolTip("Close Group")
+            self._set_tooltip(self._close_button, "Close Group")
 
         self._close_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         # No setIconSize() here: it was set on this one button out of five and
@@ -394,6 +394,28 @@ class DockAreaTitleBar(QFrame, DockStyled):
         return get_dock_style_manager().get(
             DockStyleCategory.TITLE_BAR, "button_icon_size", DEFAULT_ICON_SIZE)
 
+    @staticmethod
+    def _set_icon(button, icon) -> None:
+        """Give *button* ``icon`` only when it is not already wearing it.
+
+        A theme switch re-resolves every title-bar icon, and most themes share
+        the same chevrons and close glyph: ``setIcon`` always emits an update
+        even for the identical pixmap, which is one repaint per button per
+        switch for nothing.  ``QIcon.cacheKey()`` identifies the icon
+        including the mode/state pixmaps it was built with.
+        """
+        if button is None:
+            return
+        if button.icon().cacheKey() != icon.cacheKey():
+            button.setIcon(icon)
+
+    @staticmethod
+    def _set_tooltip(button, text: str) -> None:
+        """Set *button*'s tool tip only when it changed (a same-string set still
+        posts events, and a switch runs this for every button of every area)."""
+        if button is not None and button.toolTip() != text:
+            button.setToolTip(text)
+
     def update_button_states(self):
         """Synchronise every title-bar button with themed icons, sizes, and widget features."""
         area = self._dock_area
@@ -425,21 +447,21 @@ class DockAreaTitleBar(QFrame, DockStyled):
 
         # — Tabs Menu Button —
         # Use dock_icon for proper Normal/Disabled state handling
-        self._tabs_menu_button.setIcon(dock_icon("tabs_menu", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._tabs_menu_button, dock_icon("tabs_menu", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._tabs_menu_button.setIconSize(icon_size)
         self._tabs_menu_button.setVisible(self._test_config_flag(DockFlags.dock_area_has_tabs_menu_button))
 
         # — Close Button —
-        self._close_button.setIcon(dock_icon("close", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._close_button, dock_icon("close", DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._close_button.setIconSize(icon_size)
         
         closes_tab = self._test_config_flag(DockFlags.dock_area_close_button_closes_tab)
         if closes_tab:
             can_close = tab_closable
-            self._close_button.setToolTip("Close")
+            self._set_tooltip(self._close_button, "Close")
         else:
             can_close = area_closable
-            self._close_button.setToolTip("Close Group" if count > 1 else "Close")
+            self._set_tooltip(self._close_button, "Close Group" if count > 1 else "Close")
 
         if self._test_config_flag(DockFlags.dock_area_has_close_button):
             # Use tab_closable for both hide and enable logic (responds to active tab)
@@ -451,16 +473,16 @@ class DockAreaTitleBar(QFrame, DockStyled):
 
         # — Undock / Float Button —
         undock_key = "dock" if is_floating else "float"
-        self._undock_button.setIcon(dock_icon(undock_key, DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._undock_button, dock_icon(undock_key, DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._undock_button.setIconSize(icon_size)
         
         if self._test_config_flag(DockFlags.dock_area_has_undock_button):
             if is_floating:
-                self._undock_button.setToolTip("Dock Group" if count > 1 else "Dock")
+                self._set_tooltip(self._undock_button, "Dock Group" if count > 1 else "Dock")
                 self._undock_button.setVisible(True)
                 self._undock_button.setEnabled(True)
             else:
-                self._undock_button.setToolTip("Float Group" if count > 1 else "Float")
+                self._set_tooltip(self._undock_button, "Float Group" if count > 1 else "Float")
                 # Use tab_floatable for both hide and enable logic (responds to active tab)
                 show_undock = not (hide_disabled and not tab_floatable)
                 self._undock_button.setVisible(show_undock)
@@ -472,9 +494,9 @@ class DockAreaTitleBar(QFrame, DockStyled):
         # — Maximize / Restore Button —
         is_maximized = area.is_maximized()
         max_key = "restore" if is_maximized else "maximize"
-        self._maximize_button.setIcon(dock_icon(max_key, DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._maximize_button, dock_icon(max_key, DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._maximize_button.setIconSize(icon_size)
-        self._maximize_button.setToolTip("Restore" if is_maximized else "Maximize")
+        self._set_tooltip(self._maximize_button, "Restore" if is_maximized else "Maximize")
 
         show_maximize = self._test_config_flag(DockFlags.dock_area_has_maximize_button)
         if show_maximize and is_floating:
@@ -488,9 +510,9 @@ class DockAreaTitleBar(QFrame, DockStyled):
 
         # — Pin / Unpin Button —
         pin_key = "unpin" if is_pinned else "pin"
-        self._pin_button.setIcon(dock_icon(pin_key, DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
+        self._set_icon(self._pin_button, dock_icon(pin_key, DockStyleCategory.TITLE_BAR, size=self._button_icon_size()))
         self._pin_button.setIconSize(icon_size)
-        self._pin_button.setToolTip("Unpin from Sidebar" if is_pinned else "Pin to Sidebar")
+        self._set_tooltip(self._pin_button, "Unpin from Sidebar" if is_pinned else "Pin to Sidebar")
         
         has_sidebars = self._menu_has_sidebars()
         has_pin_button = self._test_config_flag(DockFlags.dock_area_has_pin_button)
@@ -605,14 +627,25 @@ class DockAreaTitleBar(QFrame, DockStyled):
         styles = self._style_mgr.get_all(DockStyleCategory.TITLE_BAR)
         core_styles = self._style_mgr.get_all(DockStyleCategory.CORE)
         
-        # Apply Geometry
-        self.setFixedHeight(styles.get("height", 24))
+        # Apply Geometry.  Every setter below posts a layout request that
+        # invalidates the whole dock area's geometry, and a theme switch runs
+        # this once per area while most of these values do not move between
+        # themes (height, paddings and button spacing are shared by design), so
+        # they are only written when they actually differ — a relayout of every
+        # area per switch is the most expensive thing on that path.
+        height = styles.get("height", 24)
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
         pad_left = styles.get("padding_left", 0)
         pad_right = styles.get("padding_right", 4)
         pad_top = styles.get("padding_top", 0)
         
-        self._top_layout.setSpacing(styles.get("button_spacing", 4))
-        self._top_layout.setContentsMargins(pad_left, pad_top, pad_right, 0)
+        spacing = styles.get("button_spacing", 4)
+        if self._top_layout.spacing() != spacing:
+            self._top_layout.setSpacing(spacing)
+        wanted_margins = QMargins(pad_left, pad_top, pad_right, 0)
+        if self._top_layout.contentsMargins() != wanted_margins:
+            self._top_layout.setContentsMargins(wanted_margins)
         
         # Resolve Colors with fallbacks (matching sidebar_title_bar pattern)
         bg = styles.get("bg_normal")
