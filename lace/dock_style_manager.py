@@ -154,6 +154,17 @@ def _coerce(schema: Any, key: str, value: Any) -> Any:
     return value
 
 
+@lru_cache(maxsize=None)
+def _field_names(schema_type: type) -> tuple:
+    """The field names of a schema, in declaration order.
+
+    Used to fingerprint the live theme (see
+    :meth:`DockStyleManager._state_signature`), which runs once per theme
+    apply, so the field walk itself is done once per schema type.
+    """
+    return tuple(f.name for f in fields(schema_type))
+
+
 def _create_default_schema(category: DockStyleCategory) -> Any:
     schema = _SCHEMA_MAP[category]()
     defaults = default_theme_tokens()
@@ -173,6 +184,20 @@ def _create_default_schema(category: DockStyleCategory) -> Any:
             # are free; geometry and typography pass through unchanged.
             setattr(schema, key, _coerce(schema, key, val))
     return schema
+
+
+def _invalidate_derived_caches() -> None:
+    """Drop the colour-derived caches other modules keep, before a broadcast.
+
+    ``dock_chrome.backdrop_color`` memoises "the colour behind this widget",
+    an ancestor's chrome fill, on every widget that paints a corner cap.  Only
+    a theme change can move it, and this runs on the way into every one — the
+    whole-theme path and the single-category one — so no subscriber has to
+    remember to ask.  Imported here rather than at module scope: dock_chrome
+    imports the style categories, and the manager is the lower layer.
+    """
+    from lace.dock_chrome import invalidate_backdrop_cache
+    invalidate_backdrop_cache()
 
 
 class DockStyleManager(QObject):
@@ -209,6 +234,9 @@ class DockStyleManager(QObject):
         # The preset last applied by name, "default" at start-up, None after
         # a theme dict of unknown origin.
         self.current_theme: Optional[str] = DEFAULT_THEME_ALIAS
+        # Fingerprint of the token state the subscribers were last told about;
+        # None until the first apply, so that one always broadcasts.
+        self._applied_signature: Optional[tuple] = None
 
     def _reset_to_defaults(self) -> None:
         """Resets all schemas back to the default theme (see set_default_theme)."""
@@ -236,11 +264,30 @@ class DockStyleManager(QObject):
         self.current_theme = theme_name
         return ok
 
+    def _state_signature(self) -> tuple:
+        """A value fingerprint of every token in every category.
+
+        Token values are compared, not object ids: a ``QColor`` read out of a
+        schema is the live object, and two applies build new ones for the same
+        colour, so identity would report a difference on every pass.
+        """
+        return tuple(
+            (category, tuple(getattr(self._schemas[category], name)
+                             for name in _field_names(type(self._schemas[category]))))
+            for category in DockStyleCategory
+        )
+
     def apply_theme_dict(self, theme_data: Dict[DockStyleCategory, Dict[str, Any]]) -> bool:
         """
         Applies a complete theme dict (``{DockStyleCategory: {token: value}}``) such as
         those produced by :func:`dock_theme.build_theme` or ``load_theme_json``.
         Resets to defaults before applying overrides so that missing keys revert cleanly.
+        Re-applying the theme that is already live notifies nobody: every
+        subscriber would rebuild the same sheet, palette and icons, and the
+        window would repaint to the same pixels.  That is a common path — a
+        settings dialog re-applying the current preset, or ``ThemeManager``
+        syncing on every OS ``PaletteChange`` — so the whole broadcast is
+        skipped when the resulting tokens are the ones already applied.
         """
         self.current_theme = None  # apply_theme names it again afterwards
         # Suppress signals during the piecemeal update
@@ -252,13 +299,59 @@ class DockStyleManager(QObject):
         finally:
             self._suppress_signals = False
 
+        signature = self._state_signature()
+        if signature == self._applied_signature:
+            return True
+
         # Force a single full broadcast of all categories to ensure everything refreshes
-        for category in DockStyleCategory:
-            qt_changes = self.get_all(category)
-            self._notify_subscribers(category, qt_changes)
+        try:
+            self._broadcast_every_category()
+        except BaseException:
+            # A subscriber raised, so the broadcast did not finish: forget the
+            # fingerprint, or the retry would be skipped as "already applied"
+            # and leave the remaining subscribers on the old theme for good.
+            self._applied_signature = None
+            raise
+        self._applied_signature = signature
 
         return True
-    
+
+    def _broadcast_every_category(self) -> None:
+        """Tell every subscriber once that the whole theme changed.
+
+        A subscriber is registered for the categories it *reads*, so a widget
+        reading PANEL and CORE used to be called twice per switch — once per
+        category — and one registered for eight categories eight times.  The
+        ones that debounce (``DockStyled.on_style_changed``) turned the extra
+        calls into a cheap flag test, but a subscriber that restyles
+        immediately (``DockMenuBarStyler``) rebuilt the same stylesheet and
+        palette once per category, and every caller paid for the per-category
+        ``get_all()`` copies in between.
+
+        So: gather the subscribers first, then dispatch one call each, with the
+        changes of every category it subscribed to merged into one dict.  The
+        ``category`` handed to a multi-category subscriber is the first one it
+        registered for — a category it asked for, and one whose tokens are in
+        the merged dict.  ``style_changed`` keeps its per-category emission, so
+        signal consumers see exactly what they saw before.
+        """
+        pending: Dict[int, list] = {}
+        _invalidate_derived_caches()
+        for category in DockStyleCategory:
+            qt_changes = self.get_all(category)
+            self.style_changed.emit(category, qt_changes)
+            for subscriber in list(self._subscribers[category]):
+                key = id(subscriber)
+                entry = pending.get(key)
+                if entry is None:
+                    # The dict holds the subscriber alive for the duration of
+                    # the broadcast, so id() cannot be recycled mid-loop.
+                    pending[key] = [subscriber, category, dict(qt_changes)]
+                else:
+                    entry[2].update(qt_changes)
+        for subscriber, category, changes in pending.values():
+            self._dispatch(subscriber, category, changes)
+
     def register(self, subscriber: Any, category: DockStyleCategory) -> None:
         self._subscribers[category].add(subscriber)
         
@@ -319,6 +412,10 @@ class DockStyleManager(QObject):
             self.generation += 1
 
             if not self._suppress_signals:
+                # The screen now differs from the last applied theme, so a
+                # later apply_theme_dict() must broadcast even if it lands
+                # on that same theme again.
+                self._applied_signature = None
                 qt_changes = {k: self.get(category, k) for k in changed}
                 self._notify_subscribers(category, qt_changes)
                     
@@ -338,25 +435,31 @@ class DockStyleManager(QObject):
 
     def _notify_subscribers(self, category: DockStyleCategory, changes: Dict[str, Any]) -> None:
         """Internal helper to safely broadcast updates to all listeners."""
+        _invalidate_derived_caches()
         self.style_changed.emit(category, changes)
         for subscriber in list(self._subscribers[category]):
-            # Guard against dead C++ objects
-            if isinstance(subscriber, QObject):
-                try:
-                    _ = subscriber.objectName()
-                except RuntimeError:
-                    continue
+            self._dispatch(subscriber, category, changes)
+
+    def _dispatch(self, subscriber: Any, category: DockStyleCategory,
+                  changes: Dict[str, Any]) -> None:
+        """Hand one category's changes to one subscriber, guarding dead objects."""
+        # Guard against dead C++ objects
+        if isinstance(subscriber, QObject):
             try:
-                if hasattr(subscriber, 'on_style_changed'):
-                    subscriber.on_style_changed(category, changes)
-                elif hasattr(subscriber, 'refresh_style'):
-                    subscriber.refresh_style()
-            except RuntimeError as e:
-                # Only the deleted-C++-object case is swallowed.  A blanket
-                # ``except Exception`` here turned every bug in a
-                # refresh_style() into a log line and a widget that quietly
-                # kept its old colours; those propagate now.
-                logger.error(f"Subscriber notification failed: {e}")
+                _ = subscriber.objectName()
+            except RuntimeError:
+                return
+        try:
+            if hasattr(subscriber, 'on_style_changed'):
+                subscriber.on_style_changed(category, changes)
+            elif hasattr(subscriber, 'refresh_style'):
+                subscriber.refresh_style()
+        except RuntimeError as e:
+            # Only the deleted-C++-object case is swallowed.  A blanket
+            # ``except Exception`` here turned every bug in a
+            # refresh_style() into a log line and a widget that quietly
+            # kept its old colours; those propagate now.
+            logger.error(f"Subscriber notification failed: {e}")
 
 # Convenience Functions
 def get_dock_style_manager() -> DockStyleManager:

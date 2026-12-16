@@ -103,6 +103,7 @@ class DockWidgetTab(QFrame, DockStyled):
         self._applied_close_qss: Optional[str] = None
         self._applied_close_icon_key: Optional[tuple] = None
         self._applied_icon_key: Optional[tuple] = None
+        self._applied_font_key: Optional[tuple] = None
         self.setAttribute(Qt.WA_Hover, True)
 
         self._create_layout()
@@ -222,13 +223,13 @@ class DockWidgetTab(QFrame, DockStyled):
             self._start_floating(DragState.inactive)
 
     def mousePressEvent(self, ev: QMouseEvent):
-        if ev.button() == Qt.LeftButton:
+        if ev.button() is Qt.MouseButton.LeftButton:
             ev.accept()
             self._drag_start_mouse_position = ev.position().toPoint()
             self._drag_state = DragState.mouse_pressed
             self.clicked.emit()
             return
-        elif ev.button() == Qt.MiddleButton:
+        elif ev.button() is Qt.MouseButton.MiddleButton:
             if self._test_config_flag(DockFlags.middle_mouse_button_closes_tab) and self.is_closable():
                 ev.accept()
                 self.close_requested.emit()
@@ -236,7 +237,7 @@ class DockWidgetTab(QFrame, DockStyled):
         super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev: QMouseEvent):
-        if ev.button() == Qt.MiddleButton:
+        if ev.button() is Qt.MouseButton.MiddleButton:
             ev.accept()
             return
         if self._is_dragging_state(DragState.tab) and self._dock_area:
@@ -247,7 +248,7 @@ class DockWidgetTab(QFrame, DockStyled):
         super().mouseReleaseEvent(ev)
 
     def mouseMoveEvent(self, ev: QMouseEvent):
-        if (not (ev.buttons() & Qt.LeftButton)
+        if (not (ev.buttons() & Qt.MouseButton.LeftButton)
                 or self._is_dragging_state(DragState.inactive)):
             self._drag_state = DragState.inactive
             return super().mouseMoveEvent(ev)
@@ -661,7 +662,7 @@ class DockWidgetTab(QFrame, DockStyled):
         return bool(self._dock_widget and (self._dock_widget.features() & DockWidgetFeature.closable))
 
     def event(self, e: QEvent) -> bool:
-        if e.type() == QEvent.ToolTipChange and self._title_label is not None:
+        if e.type() is QEvent.Type.ToolTipChange and self._title_label is not None:
             text = self.toolTip()
             self._title_label.setToolTip(text)
             if self._icon_label is not None:
@@ -740,10 +741,16 @@ class DockWidgetTab(QFrame, DockStyled):
         return indicator, text_color, rule_width, rule_color, outline, icon_color
 
     def _apply_text_color(self, text_color: Optional[QColor]) -> None:
-        """Set the label colour, skipping the stylesheet when it is unchanged.
+        """Paint the label's text in *text_color*, skipping an unchanged colour.
 
-        ``setStyleSheet`` forces an unpolish/repolish of the label, so this
-        guard is what makes the focus path cheap enough to run on every click.
+        The colour goes through the palette's ``WindowText`` role only.  A
+        ``color:`` stylesheet used to be set on the label as well, and it was
+        pure duplication — ``QLabel`` draws its text with
+        ``palette().windowText()``, which is the role set here, so the sheet and
+        the palette resolved to the same colour by construction.  What the sheet
+        did add was an unpolish/repolish of the label on every call, the most
+        expensive routine operation Qt offers, on a path that also runs on every
+        focus change and tab switch.
         """
         if text_color is None or self._title_label is None:
             return
@@ -753,7 +760,6 @@ class DockWidgetTab(QFrame, DockStyled):
         pal = self._title_label.palette()
         pal.setColor(QPalette.WindowText, text_color)
         self._title_label.setPalette(pal)
-        self._title_label.setStyleSheet(f"color: {text_color.name()};")
 
     def refresh_focus_tint(self) -> None:
         """Cheap path: recompute only the focus-dependent colours and repaint.
@@ -795,8 +801,14 @@ class DockWidgetTab(QFrame, DockStyled):
         self._radius = styles.get("corner_radius", 0)
         self._outline_width = styles.get("border_width", 0.0)
 
-        self.setAutoFillBackground(False)
-        self.setAttribute(Qt.WA_StyledBackground, False)
+        # Both are one-way state, and both cost a style repolish even when they
+        # change nothing: a theme apply reaches this method once per category
+        # round, so re-asserting them every time was a per-theme repolish of
+        # every tab for no pixel in return.
+        if self.autoFillBackground():
+            self.setAutoFillBackground(False)
+        if self.testAttribute(Qt.WA_StyledBackground):
+            self.setAttribute(Qt.WA_StyledBackground, False)
 
         # 2. Label colour via palette; close-button hover painted.  The tab
         #    itself still carries no stylesheet (its painted background must not
@@ -867,17 +879,33 @@ class DockWidgetTab(QFrame, DockStyled):
         The bold weight depends on the active state, so this also runs from
         :meth:`set_active_tab` — but only when the theme actually distinguishes
         the two weights.
+
+        Keyed on the tokens that feed the font rather than on the resulting
+        ``QFont``: a theme apply reaches this once per subscribed category, and
+        the whole body — building the font, two font comparisons and the
+        ``update_cramped_minimum()`` relayout query at the end — is dead work
+        when none of those tokens moved.  Text and icon changes still reach
+        ``update_cramped_minimum()`` directly, from ``set_text`` and
+        ``update_icon``, so nothing is skipped that could change the layout.
         """
         if styles is None:
             styles = self._style_mgr.get_all(DockStyleCategory.TAB)
-        font = self.font()
-        font.setFamily(styles.get("font_family", "Segoe UI"))
-        font.setPointSize(styles.get("font_size", 10))
         weight = styles.get(
             "active_font_weight" if self._is_active_tab else "font_weight", "normal")
+        italic = bool(styles.get("font_italic", False))
+        underline = bool(styles.get("font_underline", False))
+        key = (styles.get("font_family", "Segoe UI"),
+               styles.get("font_size", 10), weight, italic, underline)
+        if key == self._applied_font_key:
+            return
+        self._applied_font_key = key
+
+        font = self.font()
+        font.setFamily(key[0])
+        font.setPointSize(key[1])
         font.setBold(weight in ("bold", 700))
-        font.setItalic(bool(styles.get("font_italic", False)))
-        font.setUnderline(bool(styles.get("font_underline", False)))
+        font.setItalic(italic)
+        font.setUnderline(underline)
         if font != self.font():
             self.setFont(font)
         if self._title_label is not None and self._title_label.font() != font:
@@ -916,7 +944,7 @@ class DockWidgetTab(QFrame, DockStyled):
             # Flat, not Qt's default square cap: a square cap runs half a pen
             # width past each end, which would put the line back over the very
             # edges the inset below keeps it clear of.
-            pen.setCapStyle(Qt.FlatCap)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             p.setPen(pen)
             r = QRectF(self.rect())
             y = r.bottom() - self._bottom_rule_width / 2.0

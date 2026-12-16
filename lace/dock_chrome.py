@@ -14,10 +14,31 @@ from PySide6.QtCore import Qt, QEvent, QObject, QPoint, QRectF, QSize, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QAbstractButton, QFrame, QSizePolicy, QToolButton, QWidget
 
-from lace.dock_paint import (ChromeTokens, corner_cap_path, paint_corner_cap,
-                             paint_panel_bg, paint_panel_border)
+from lace.dock_paint import (ChromeTokens, paint_corner_cap, paint_panel_bg,
+                             paint_panel_border, rounded_corner_cap, rounded_path)
 from lace.dock_theme import DEFAULT_ICON_SIZE
 from lace.util import start_drag_distance
+
+#: Chrome buttons repaint on every hover, press and theme change -- sixteen
+#: thousand times in one ``perf_bench.py`` pass -- and the short form
+#: ``QPainter.Antialiasing`` resolves the member out of its namespace on each
+#: access.  Resolved once here instead.
+_AA = QPainter.RenderHint.Antialiasing
+
+#: Bumped by every theme or palette change, so a :func:`backdrop_color` answer
+#: cached on a widget is never handed out across one.  ``DockStyleManager``
+#: bumps it from its two broadcast paths, and the widgets that paint a backdrop
+#: bump it on their own ``PaletteChange``.
+_BACKDROP_GENERATION = 0
+
+#: Change events that move what is behind a widget without a theme apply.
+_BACKDROP_MOVES = frozenset((QEvent.Type.PaletteChange, QEvent.Type.ParentChange))
+
+
+def invalidate_backdrop_cache() -> None:
+    """Forget every :func:`backdrop_color` answer cached on a widget."""
+    global _BACKDROP_GENERATION
+    _BACKDROP_GENERATION += 1
 
 
 class DragDetector(QObject):
@@ -39,14 +60,15 @@ class DragDetector(QObject):
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         t = event.type()
-        if t == QEvent.MouseButtonPress and event.button() == self._button:
+        if (t is QEvent.Type.MouseButtonPress
+                and event.button() is self._button):
             self._press_pos = event.globalPosition().toPoint()
-        elif t == QEvent.MouseMove and self._press_pos is not None:
+        elif t is QEvent.Type.MouseMove and self._press_pos is not None:
             moved = (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
             if moved >= start_drag_distance():
                 pos, self._press_pos = self._press_pos, None
                 self.drag_started.emit(pos)
-        elif t in (QEvent.MouseButtonRelease, QEvent.Leave):
+        elif t is QEvent.Type.MouseButtonRelease or t is QEvent.Type.Leave:
             self._press_pos = None
         return False  # never consume — observers only
 
@@ -281,12 +303,18 @@ class ChromeToolButton(QToolButton):
         super().__init__(parent)
         self.setAutoRaise(True)
         self._hover_bg: Optional[QColor] = None
+        self._hover_pressed: Optional[QColor] = None
         self._hover_radius: float = 3.0
         self._hovered = False
 
     def set_hover_chrome(self, hover_bg: Optional[QColor], radius: float) -> None:
         self._hover_bg = hover_bg
         self._hover_radius = max(0.0, radius)
+        # Pressed continues the hover's contrasting direction 0.03 further
+        # (theme-consistent, unlike a flat dark wash); hover is 0.10.  Derived
+        # once here rather than per paint: it costs three colour conversions.
+        self._hover_pressed = (None if hover_bg is None
+                               else _contrast_step(hover_bg, 0.03))
         self.update()
 
     def set_hovered(self, on: bool) -> None:
@@ -306,14 +334,12 @@ class ChromeToolButton(QToolButton):
         pressed = self.isDown()
         if (self.isEnabled() and (self._hovered or pressed)
                 and self._hover_bg is not None and self._hover_bg.alpha() > 0):
+            fill = (self._hover_pressed or self._hover_bg) if pressed else self._hover_bg
             p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(self.rect()), self._hover_radius, self._hover_radius)
-            # Pressed continues the hover's contrasting direction 0.03 further
-            # (theme-consistent, unlike a flat dark wash); hover is 0.10.
-            fill = _contrast_step(self._hover_bg, 0.03) if pressed else self._hover_bg
-            p.fillPath(path, fill)
+            p.setRenderHint(_AA, True)
+            # The outline is the same every hover of the same button; the
+            # cache hands back a copy, so nothing here can corrupt it.
+            p.fillPath(rounded_path(QRectF(self.rect()), self._hover_radius), fill)
             p.end()
         super().paintEvent(event)   # icon (and menu arrow) draw on top
 
@@ -384,14 +410,30 @@ def backdrop_color(widget: QWidget) -> QColor:
     An ancestor that paints its own chrome says so through ``chrome_fill()``;
     otherwise the first one that auto-fills, or the window. A translucent
     window has nothing behind it, so the answer is transparent.
+
+    Memoised on the widget, because resolving it walks the parent chain and
+    copies a palette per ancestor — 30 µs, twelve times a frame in
+    ``perf_bench.py --only resize`` for a colour that only a theme or palette
+    change can move. :func:`invalidate_backdrop_cache` is what moves it;
+    ``DockStyleManager`` calls that from its two broadcast paths.
     """
+    cached = getattr(widget, "_backdrop_cache", None)
+    if cached is not None and cached[0] is _BACKDROP_GENERATION:
+        return QColor(cached[1])
+    colour = _resolve_backdrop(widget)
+    widget._backdrop_cache = (_BACKDROP_GENERATION, QColor(colour))
+    return colour
+
+
+def _resolve_backdrop(widget: QWidget) -> QColor:
+    """:func:`backdrop_color`'s walk; see it for the caching."""
     w = widget.parentWidget()
     while w is not None:
         fill = getattr(w, "chrome_fill", None)
         c = fill() if fill is not None else None
         if c is not None and c.alpha() == 255:
             return QColor(c)
-        if w.isWindow() and w.testAttribute(Qt.WA_TranslucentBackground):
+        if w.isWindow() and w.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
             return QColor(0, 0, 0, 0)
         if w.autoFillBackground() or w.isWindow():
             return w.palette().color(w.backgroundRole())
@@ -423,6 +465,12 @@ class CornerCap(QWidget):
         self._shape = shape
 
     def restack(self) -> None:
+        """Cover the parent and stay above it, and repaint there.
+
+        The repaint is not redundant even when the geometry already matches:
+        this is also the call that repaints the cap after a theme change, when
+        the backdrop colour behind the corners is what moved.
+        """
         self.setGeometry(self.parentWidget().rect())
         self.raise_()
         self.update()
@@ -447,7 +495,12 @@ class _ChromeBorderOverlay(QWidget):
         self._cap = QPainterPath()
 
     def _cap_path(self) -> QPainterPath:
-        """The region outside the card's outer edge, cached per size and shape."""
+        """The region outside the card's outer edge, cached per size and shape.
+
+        Cached twice over: :func:`rounded_corner_cap` keeps the boolean
+        subtraction, which is what makes the shape expensive, and this keeps
+        the answer on the widget so a repaint at the same size costs nothing.
+        """
         c = self._parent._chrome
         o = 0.0
         if c.border_width > 0:
@@ -458,11 +511,8 @@ class _ChromeBorderOverlay(QWidget):
                 o = min(0.5, max(0.0, float(side or 0.0)))
         key = (self.size(), c.radius, o)
         if key != self._cap_key:
-            rect = QRectF(self.rect())
-            keep = QPainterPath()
-            r = max(0.0, c.radius - o)
-            keep.addRoundedRect(rect.adjusted(o, o, -o, -o), r, r)
-            self._cap_key, self._cap = key, corner_cap_path(rect, keep)
+            self._cap_key = key
+            self._cap = rounded_corner_cap(QRectF(self.rect()), c.radius, inset=o)
         return self._cap
 
     def paintEvent(self, event) -> None:
@@ -540,6 +590,15 @@ class ChromeFrame(QFrame):
                 self._border_overlay.update()
             self.update()
 
+    def changeEvent(self, event) -> None:
+        # The backdrop a cap paints is an ancestor's colour, and a palette
+        # change (the host app restyling itself, a palette set on a parent)
+        # moves it without a theme apply; so does docking it under a new
+        # parent (another area, a floating window) with the same palette.
+        if event.type() in _BACKDROP_MOVES:
+            invalidate_backdrop_cache()
+        super().changeEvent(event)
+
     def chrome(self) -> ChromeTokens:
         return self._chrome
 
@@ -581,7 +640,9 @@ class ChromeFrame(QFrame):
 
     def childEvent(self, event) -> None:
         super().childEvent(event)
-        if event.type() in (QEvent.ChildAdded, QEvent.ChildPolished) and hasattr(self, "_border_overlay") and self._border_overlay is not None:
+        kind = event.type()
+        if ((kind is QEvent.Type.ChildAdded or kind is QEvent.Type.ChildPolished)
+                and getattr(self, "_border_overlay", None) is not None):
             if event.child() is not self._border_overlay:
                 self._border_overlay.raise_()
 

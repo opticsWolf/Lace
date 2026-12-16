@@ -64,7 +64,7 @@ class _CounterBadge(QLabel):
     def paintEvent(self, event):
         if self._bg is not None and self._bg.alpha() > 0:
             p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             rect = QRectF(self.rect()).adjusted(self._MARGIN, self._MARGIN,
                                                 -self._MARGIN, -self._MARGIN)
             path = QPainterPath()
@@ -173,7 +173,7 @@ class _WindowResizeGrip(QWidget):
         super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() != Qt.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
             return
         win = self.window()
@@ -696,15 +696,16 @@ class SideTabBar(QFrame, DockStyled):
     
     def eventFilter(self, obj, event):
         if isinstance(obj, VerticalTabButton):
-            if event.type() == QEvent.Wheel:
+            kind = event.type()
+            if kind is QEvent.Type.Wheel:
                 # QToolButton does not bubble the wheel reliably on every
                 # platform; forward it so a tab behaves like the strip.
                 self.wheelEvent(event)
                 return event.isAccepted()
-            if event.type() == QEvent.HoverEnter:
+            if kind is QEvent.Type.HoverEnter:
                 self.tab_hover_enter.emit(obj)
                 self.sidebar_activated.emit()
-            elif event.type() == QEvent.HoverLeave:
+            elif kind is QEvent.Type.HoverLeave:
                 self.tab_hover_leave.emit(obj)
         return super().eventFilter(obj, event)
     
@@ -754,6 +755,13 @@ class SideTabBar(QFrame, DockStyled):
         # width is mirrored into the outer layout margin so it reserves the same
         # 1px content inset the old QSS `border` did — content must not shift.
         self._bg_color = s.get("bg_color")
+        # paintEvent fills the whole rect with this one colour (no rounded
+        # corners, no translucency), so Qt may skip painting whatever is
+        # behind the bar.  Tied to the colour actually being opaque: a theme
+        # with a translucent bar has to composite, so the hint goes back off.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent,
+                           self._bg_color is not None
+                           and self._bg_color.alpha() == 255)
         self._border_color = s.get("border_color")
         self._border_w = s.get("border_width", 1.0)
         reserve = round(self._border_w)
@@ -805,7 +813,7 @@ class SideTabBar(QFrame, DockStyled):
             if bc is not None and bc.alpha() > 0 and bw > 0:
                 inset = bw / 2.0
                 p.setPen(QPen(bc, bw))
-                p.setBrush(Qt.NoBrush)
+                p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset))
             p.end()
         super().paintEvent(event)

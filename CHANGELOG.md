@@ -5,6 +5,53 @@ All notable changes to Lace are recorded here.  Versions follow
 the public API happen in minor/patch releases rather than being deprecated
 through a cycle.
 
+## [0.10.2] — 2026-12-16
+
+Performance release: no visual change. All 37 presets render byte-identical
+before and after, both when started in a theme and when switched to it live.
+Measured with `dev_smoke/perf_bench.py --lace-style` (offscreen):
+
+| Scenario            | 0.10.1           | 0.10.2           |
+|---------------------|------------------|------------------|
+| Theme switch        | 40.0 ms / theme  | ~25–27 ms / theme |
+| Resize (12 areas)   | 19.9 ms / frame  | ~15.5 ms / frame |
+
+### Added
+
+- `lace._debug.perf`: opt-in probes for a live app. `LagWatchdog` logs
+  event-loop stalls, and `EventCounter` logs the busiest paint/layout
+  receivers. `LACE_PERF_DEBUG=1` with `install_from_env(app)` turns both on.
+  Neither is imported by `lace` itself.
+- `dev_smoke/perf_bench.py`: `sidebar`, `drag` and `idle` scenarios, `--json`
+  output and `--only` to run a subset.
+
+### Changed
+
+- Colour conversions in `color_science` are memoised (bounded caches; public
+  return types unchanged).
+- Application-wide event filters return early for event types they ignore.
+  The sidebar's outside-click filter is installed only while the overlay is
+  shown.
+- Hot paint, input and `sizeHint` paths use fully qualified Qt enums.
+- `DockSplitterHandle.sizeHint` is cached until the theme, font, style or
+  orientation changes.
+- Static outline paths (tabs, rounded cards, corner caps) are cached per size
+  and translated, instead of being rebuilt on every paint. The colour behind a
+  corner cap is memoised per widget.
+- `LaceStyle` memoises the few base-style answers it only passes through.
+- Theme switching: each style subscriber is notified once per switch, not once
+  per category. Re-applying the theme that is already live is skipped. No-op
+  restyles (tab label stylesheet, fonts, menu bar sheet, title bar
+  geometry/icons/tool tips) write nothing.
+- The icon tint cache is no longer flushed on every theme apply.
+- `WA_OpaquePaintEvent` is set on the frameless title bar and the sidebar tab
+  bar when their fill is opaque.
+
+### Fixed
+
+- The frameless title bar's opaque-fill check no longer fails when the theme
+  has no title-bar colour (it read a `QBrush` as a `QColor`).
+
 ## [0.10.1] — 2026-11-15
 
 ### Fixed

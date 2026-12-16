@@ -19,6 +19,12 @@ from PySide6.QtWidgets import QApplication
 
 logger = logging.getLogger(__name__)
 
+#: The one event type :meth:`ThemeManager.eventFilter` reacts to.  Held as a
+#: module constant so the filter -- which can sit on the whole application --
+#: does not look it up in ``QEvent`` for every event it is handed.  An event
+#: type is a singleton enum member, so ``is`` tests exactly what ``==`` did.
+_EVENT_PALETTE_CHANGE = QEvent.Type.PaletteChange
+
 
 class ThemeManager(QObject):
     """
@@ -269,10 +275,13 @@ class ThemeManager(QObject):
         """
         Event filter hook to automatically intercept QEvent.Type.PaletteChange
         when installed on QApplication or QMainWindow.
+
+        Never consumes the event: this returns ``False``, which is what the
+        ``QObject.eventFilter`` it overrides returns.
         """
-        if event.type() == QEvent.Type.PaletteChange:
+        if event.type() is _EVENT_PALETTE_CHANGE:
             self.sync_theme()
-        return super().eventFilter(obj, event)
+        return False
 
     def _on_color_scheme_changed(self, *args: Any) -> None:
         """Slot invoked when Qt 6.5+ styleHints colorSchemeChanged emits."""

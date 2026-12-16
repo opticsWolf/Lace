@@ -18,9 +18,17 @@ Ottosson's OKLab in polar form) is close enough, and cheap.
 Colours are ``[r, g, b, a]`` lists of ints 0..255 -- the format the theme
 builder already uses -- so nothing here depends on Qt. Contrast follows
 WCAG 2.x.
+
+Every conversion and operation here is a pure function of its arguments, and
+theme derivation calls the same handful of colours over and over (once per
+theme application, per derived token, per repaint).  They are memoised: the
+cached value is immutable (a tuple or a float) and the public functions hand
+back a fresh list where the documented type is ``RGBA``, so a caller can
+still mutate its own result without touching the cache.
 """
 
 import math
+from functools import lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 RGBA = List[int]
@@ -28,8 +36,24 @@ RGBA = List[int]
 #: OKLCH lightness below which a colour counts as dark.
 DARK_L = 0.6
 
+#: Entry cap for each memo table.  A theme set derives on the order of
+#: thousands of distinct colours, so this holds a whole app's worth without
+#: letting an animation that sweeps a continuous parameter grow unbounded.
+_CACHE_SIZE = 8192
+#: The two leaf helpers below are only reached on memo misses of their callers,
+#: so a small cap keeps them useful without holding a second full copy.
+_LEAF_CACHE_SIZE = 2048
+
 _WHITE: RGBA = [255, 255, 255, 255]
 _BLACK: RGBA = [0, 0, 0, 255]
+
+
+# ---------------------------------------------------------------------------
+# Memo keys
+# ---------------------------------------------------------------------------
+def _key(colour: Sequence[int]) -> Tuple[int, ...]:
+    """The hashable form of a colour: the same numbers, as a tuple."""
+    return tuple(colour)
 
 
 # ---------------------------------------------------------------------------
@@ -45,9 +69,14 @@ def _from_linear(c: float) -> float:
     return c * 255.0
 
 
+@lru_cache(maxsize=_LEAF_CACHE_SIZE)
+def _rgb_keyed(key: Tuple[int, ...]) -> Tuple[int, int, int, int]:
+    a = key[3] if len(key) > 3 else 255
+    return int(key[0]), int(key[1]), int(key[2]), int(a)
+
+
 def _rgb(rgba: Sequence[int]) -> Tuple[int, int, int, int]:
-    a = rgba[3] if len(rgba) > 3 else 255
-    return int(rgba[0]), int(rgba[1]), int(rgba[2]), int(a)
+    return _rgb_keyed(tuple(rgba))
 
 
 def _linear_to_oklab(r: float, g: float, b: float) -> Tuple[float, float, float]:
@@ -69,29 +98,46 @@ def _oklab_to_linear(L: float, a: float, b: float) -> Tuple[float, float, float]
             -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
 
 
-def to_oklab(rgba: Sequence[int]) -> Tuple[float, float, float, int]:
-    r, g, b, a = _rgb(rgba)
+@lru_cache(maxsize=_CACHE_SIZE)
+def _to_oklab_keyed(key: Tuple[int, ...]) -> Tuple[float, float, float, int]:
+    r, g, b, a = _rgb_keyed(key)
     return (*_linear_to_oklab(_to_linear(r), _to_linear(g), _to_linear(b)), a)
 
 
-def to_oklch(rgba: Sequence[int]) -> Tuple[float, float, float, int]:
-    """``(L, C, h, a)``: L 0..1, chroma, hue in degrees 0..360."""
-    L, a_, b_, alpha = to_oklab(rgba)
+def to_oklab(rgba: Sequence[int]) -> Tuple[float, float, float, int]:
+    return _to_oklab_keyed(tuple(rgba))
+
+
+@lru_cache(maxsize=_CACHE_SIZE)
+def _to_oklch_keyed(key: Tuple[int, ...]) -> Tuple[float, float, float, int]:
+    L, a_, b_, alpha = _to_oklab_keyed(key)
     C = math.hypot(a_, b_)
     h = math.degrees(math.atan2(b_, a_)) % 360.0
     return L, C, h, alpha
 
 
+def to_oklch(rgba: Sequence[int]) -> Tuple[float, float, float, int]:
+    """``(L, C, h, a)``: L 0..1, chroma, hue in degrees 0..360."""
+    return _to_oklch_keyed(tuple(rgba))
+
+
+@lru_cache(maxsize=_LEAF_CACHE_SIZE)
 def _in_gamut(lin: Tuple[float, float, float], eps: float = 1e-6) -> bool:
     return all(-eps <= c <= 1 + eps for c in lin)
 
 
+@lru_cache(maxsize=_CACHE_SIZE)
+def _pack_keyed(lin: Tuple[float, float, float], alpha: int) -> Tuple[int, ...]:
+    return tuple(max(0, min(255, round(_from_linear(max(0.0, min(1.0, c))))))
+                 for c in lin) + (max(0, min(255, int(alpha))),)
+
+
 def _pack(lin: Tuple[float, float, float], alpha: int) -> RGBA:
-    return [max(0, min(255, round(_from_linear(max(0.0, min(1.0, c)))))) for c in lin] + [
-        max(0, min(255, int(alpha)))]
+    return list(_pack_keyed(lin, alpha))
 
 
-def from_oklch(L: float, C: float, h: float, a: int = 255) -> RGBA:
+@lru_cache(maxsize=_CACHE_SIZE)
+def _from_oklch_keyed(L: float, C: float, h: float, a: int) -> Tuple[int, ...]:
     """OKLCH to sRGB, gamut-mapped by reducing chroma (L and hue kept)."""
     L = max(0.0, min(1.0, L))
     C = max(0.0, C)
@@ -100,7 +146,7 @@ def from_oklch(L: float, C: float, h: float, a: int = 255) -> RGBA:
 
     lin = _oklab_to_linear(L, C * ca, C * sa)
     if _in_gamut(lin):
-        return _pack(lin, a)
+        return _pack_keyed(lin, a)
     lo, hi = 0.0, C
     for _ in range(24):
         mid = (lo + hi) / 2
@@ -108,7 +154,12 @@ def from_oklch(L: float, C: float, h: float, a: int = 255) -> RGBA:
             lo = mid
         else:
             hi = mid
-    return _pack(_oklab_to_linear(L, lo * ca, lo * sa), a)
+    return _pack_keyed(_oklab_to_linear(L, lo * ca, lo * sa), a)
+
+
+def from_oklch(L: float, C: float, h: float, a: int = 255) -> RGBA:
+    """OKLCH to sRGB, gamut-mapped by reducing chroma (L and hue kept)."""
+    return list(_from_oklch_keyed(L, C, h, a))
 
 
 # ---------------------------------------------------------------------------
@@ -123,9 +174,14 @@ def _composite(fg: Sequence[int], bg: Sequence[int]) -> RGBA:
             round(fb * t + bb * (1 - t)), 255]
 
 
-def relative_luminance(rgba: Sequence[int]) -> float:
-    r, g, b, _ = _rgb(rgba)
+@lru_cache(maxsize=_CACHE_SIZE)
+def _relative_luminance_keyed(key: Tuple[int, ...]) -> float:
+    r, g, b, _ = _rgb_keyed(key)
     return 0.2126 * _to_linear(r) + 0.7152 * _to_linear(g) + 0.0722 * _to_linear(b)
+
+
+def relative_luminance(rgba: Sequence[int]) -> float:
+    return _relative_luminance_keyed(tuple(rgba))
 
 
 def contrast_ratio(fg: Sequence[int], bg: Sequence[int]) -> float:
@@ -148,23 +204,30 @@ def delta_e(a: Sequence[int], b: Sequence[int]) -> float:
     return math.dist((La, aa, ba), (Lb, ab, bb))
 
 
-def toward(orig: Sequence[int], target: Sequence[int], max_de: float) -> RGBA:
-    """``target``, or as far from ``orig`` toward it as ``max_de`` allows (OKLab)."""
+@lru_cache(maxsize=_CACHE_SIZE)
+def _toward_keyed(orig_key: Tuple[int, ...], target_key: Tuple[int, ...],
+                  max_de: float) -> Tuple[int, ...]:
+    orig, target = orig_key, target_key
     d = delta_e(orig, target)
     if d <= max_de:
-        return list(_rgb(target))
+        return _rgb_keyed(target)
     # Linear in OKLab, but 8-bit rounding can land past the cap (near black
     # a whole step is ~0.04), so search on the rounded result.
     lo, hi = 0.0, max_de / d
     if delta_e(orig, mix(orig, target, hi)) <= max_de:
-        return mix(orig, target, hi)
+        return tuple(mix(orig, target, hi))
     for _ in range(20):
         mid = (lo + hi) / 2
         if delta_e(orig, mix(orig, target, mid)) <= max_de:
             lo = mid
         else:
             hi = mid
-    return mix(orig, target, lo)
+    return tuple(mix(orig, target, lo))
+
+
+def toward(orig: Sequence[int], target: Sequence[int], max_de: float) -> RGBA:
+    """``target``, or as far from ``orig`` toward it as ``max_de`` allows (OKLab)."""
+    return list(_toward_keyed(tuple(orig), tuple(target), max_de))
 
 
 # ---------------------------------------------------------------------------
@@ -193,16 +256,13 @@ def mix(a: Sequence[int], b: Sequence[int], t: float) -> RGBA:
     return _pack(lin, round(alpha_a + (alpha_b - alpha_a) * t))
 
 
-def ensure_contrast(fg: Sequence[int], bg: Sequence[int], ratio: float) -> RGBA:
-    """``fg`` with the smallest lightness shift that reaches ``ratio`` on ``bg``.
-
-    Hue is kept (chroma only shrinks where the gamut forces it) and so is
-    alpha. ``fg`` comes back unchanged when it already passes. When no
-    lightness reaches the ratio, the best reachable colour is returned.
-    """
-    fg = list(_rgb(fg))
+@lru_cache(maxsize=_CACHE_SIZE)
+def _ensure_contrast_keyed(fg_key: Tuple[int, ...], bg_key: Tuple[int, ...],
+                           ratio: float) -> Tuple[int, ...]:
+    bg = bg_key
+    fg = list(_rgb_keyed(fg_key))
     if contrast_ratio(fg, bg) >= ratio:
-        return fg
+        return tuple(fg)
     L, C, h, a = to_oklch(fg)
 
     best, best_shift = None, None
@@ -222,9 +282,19 @@ def ensure_contrast(fg: Sequence[int], bg: Sequence[int], ratio: float) -> RGBA:
         if best is None or abs(hi - L) < best_shift:
             best, best_shift = from_oklch(hi, C, h, a), abs(hi - L)
     if best is not None:
-        return best
+        return tuple(best)
     ends = [from_oklch(e, C, h, a) for e in (1.0, 0.0)]
-    return max(ends, key=lambda c: contrast_ratio(c, bg))
+    return tuple(max(ends, key=lambda c: contrast_ratio(c, bg)))
+
+
+def ensure_contrast(fg: Sequence[int], bg: Sequence[int], ratio: float) -> RGBA:
+    """``fg`` with the smallest lightness shift that reaches ``ratio`` on ``bg``.
+
+    Hue is kept (chroma only shrinks where the gamut forces it) and so is
+    alpha. ``fg`` comes back unchanged when it already passes. When no
+    lightness reaches the ratio, the best reachable colour is returned.
+    """
+    return list(_ensure_contrast_keyed(tuple(fg), tuple(bg), ratio))
 
 
 def on_color(bg: Sequence[int], *, prefer: Optional[Sequence[Sequence[int]]] = None,

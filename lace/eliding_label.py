@@ -62,7 +62,7 @@ class ElidingLabel(QLabel):
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         super().mouseReleaseEvent(event)
-        if event.button() != Qt.LeftButton:
+        if event.button() is not Qt.MouseButton.LeftButton:
             return
         self.clicked.emit()
 

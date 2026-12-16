@@ -206,6 +206,27 @@ def apply_native_frame(window: QWidget, colors: Optional[TitleBarColors] = None,
 # ---------------------------------------------------------------------------
 # Every window
 # ---------------------------------------------------------------------------
+#: The event types :class:`NativeFrameTheme` looks at, with the ``active``
+#: flag each one passes to :func:`apply_native_frame` (``None`` keeps the
+#: current one).
+#:
+#: The filter runs on every event in the application, so the set it tests and
+#: the flag it looks up live at module level: no attribute lookup per event,
+#: and no short-form enum (``QEvent.Show``) to build the member over again.
+_EV_SHOW = QEvent.Type.Show
+_EV_WIN_ID_CHANGE = QEvent.Type.WinIdChange
+_EV_WINDOW_ACTIVATE = QEvent.Type.WindowActivate
+_EV_WINDOW_DEACTIVATE = QEvent.Type.WindowDeactivate
+_EVENT_TYPES = frozenset((_EV_SHOW, _EV_WIN_ID_CHANGE,
+                          _EV_WINDOW_ACTIVATE, _EV_WINDOW_DEACTIVATE))
+_ACTIVE_FOR = {
+    _EV_SHOW: None,
+    _EV_WIN_ID_CHANGE: None,
+    _EV_WINDOW_ACTIVATE: True,
+    _EV_WINDOW_DEACTIVATE: False,
+}
+
+
 class NativeFrameTheme(QObject):
     """Applies :func:`apply_native_frame` to every top-level window.
 
@@ -215,12 +236,6 @@ class NativeFrameTheme(QObject):
     :func:`install_native_frame_theme`.
     """
 
-    _EVENTS = {
-        QEvent.Type.Show: None,
-        QEvent.Type.WinIdChange: None,
-        QEvent.Type.WindowActivate: True,
-        QEvent.Type.WindowDeactivate: False,
-    }
     _STYLE_CATEGORIES = (DockStyleCategory.TITLE_BAR, DockStyleCategory.CORE,
                          DockStyleCategory.SIDEBAR)
 
@@ -236,9 +251,11 @@ class NativeFrameTheme(QObject):
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         kind = event.type()
-        if kind in self._EVENTS and obj.isWidgetType() and obj.isWindow():
+        if kind not in _EVENT_TYPES:
+            return False
+        if obj.isWidgetType() and obj.isWindow():
             try:
-                apply_native_frame(obj, active=self._EVENTS[kind])
+                apply_native_frame(obj, active=_ACTIVE_FOR[kind])
             except RuntimeError:
                 pass    # the window is being destroyed
         return False

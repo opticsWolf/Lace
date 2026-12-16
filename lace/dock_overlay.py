@@ -165,7 +165,7 @@ class DockOverlay(QFrame, DockStyled):
 
     def event(self, e: QEvent) -> bool:
         result = super().event(e)
-        if e.type() == QEvent.Polish and self._cross:
+        if e.type() is QEvent.Type.Polish and self._cross:
             self._cross.setup_overlay_cross(self._mode)
         return result
 
@@ -180,7 +180,7 @@ class DockOverlay(QFrame, DockStyled):
         painter = QPainter(self)
         pen = painter.pen()
         pen.setColor(frame_color)
-        pen.setStyle(Qt.SolidLine)
+        pen.setStyle(Qt.PenStyle.SolidLine)
         pen.setWidth(1)
         pen.setCosmetic(True)
         painter.setPen(pen)

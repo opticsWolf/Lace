@@ -401,10 +401,11 @@ class DockContainerWidget(QFrame, DockStyled):
     def event(self, e: QEvent) -> bool:
         result = super().event(e)
         global _z_order_counter
-        if e.type() == QEvent.WindowActivate:
+        etype = e.type()
+        if etype is QEvent.Type.WindowActivate:
             _z_order_counter += 1
             self._z_order_index = _z_order_counter
-        elif e.type() == QEvent.Show and not self._z_order_index:
+        elif etype is QEvent.Type.Show and not self._z_order_index:
             _z_order_counter += 1
             self._z_order_index = _z_order_counter
         return result

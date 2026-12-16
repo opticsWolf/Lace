@@ -424,7 +424,34 @@ class SidebarManager(QObject):
         qapp = QApplication.instance()
         if qapp:
             self._click_filter = ClickOutsideFilter(self, parent=self)
-            qapp.installEventFilter(self._click_filter)
+            # Not installed yet: an application-wide filter is charged for
+            # every event in the window (a resize frame delivers ~1600), and
+            # this one has nothing to do while the overlay is hidden.  The
+            # overlay's Show/Hide — the same gate the Escape shortcut uses —
+            # installs and removes it.
+            self._click_filter_installed = False
+            self._sync_click_filter(self._overlay.isVisible())
+
+    def _sync_click_filter(self, wanted: bool) -> None:
+        """Install the outside-click filter on the application, or take it off.
+
+        Only meaningful while the overlay is up: its handler returns on its
+        first line when nothing is showing, so an installed filter is pure
+        per-event cost the rest of the time.  Show/Hide is the one gate every
+        show and hide path (hover, click, toggle, drag-out, animation
+        completion) already goes through.
+        """
+        click_filter = getattr(self, "_click_filter", None)
+        qapp = QApplication.instance()
+        if click_filter is None or qapp is None:
+            return
+        installed = self._click_filter_installed
+        if wanted and not installed:
+            self._click_filter_installed = True
+            qapp.installEventFilter(click_filter)
+        elif not wanted and installed:
+            self._click_filter_installed = False
+            qapp.removeEventFilter(click_filter)
     
     @property
     def _hide_timer(self):
@@ -510,15 +537,21 @@ class SidebarManager(QObject):
         # Syncing on Show/Hide follows the overlay's actual visibility —
         # including animation-delayed hides — whatever path showed or hid it.
         if watched is self._overlay:
-            if event.type() == QEvent.Enter:
+            kind = event.type()
+            if kind is _EV_ENTER:
                 self._hover_controller.on_overlay_enter()
-            elif event.type() == QEvent.Leave:
+            elif kind is _EV_LEAVE:
                 self._hover_controller.on_overlay_leave()
-            elif event.type() == QEvent.Show:
+            elif kind is _EV_SHOW:
                 self._keyboard.set_escape_enabled(True)
-            elif event.type() == QEvent.Hide:
+                self._sync_click_filter(True)
+            elif kind is _EV_HIDE:
                 self._hover_controller.on_overlay_hidden()
                 self._keyboard.set_escape_enabled(False)
+                # Deferred: a click outside closes the overlay, so this can run
+                # from inside the click filter's own handler, and Qt does not
+                # want a filter list mutated while it walks one.
+                QTimer.singleShot(0, self, lambda: self._sync_click_filter(False))
         return False
     
     def add_sidebar(self, area: DockWidgetArea) -> SideTabBar:
@@ -1159,6 +1192,23 @@ class SidebarManager(QObject):
             return None
 
 
+#: Event types the two application-wide filters below care about, and the
+#: mouse button they look for, taken out of the enum namespaces once.
+#:
+#: An event type is a singleton enum member, so ``is`` tests exactly what
+#: ``==`` did; it also avoids the short-form lookup (``QEvent.MouseMove``) and
+#: the hash a set or dict membership would need.  These filters see every
+#: event in the application, so that per-event cost matters.
+_EV_MOUSE_BUTTON_PRESS = QEvent.Type.MouseButtonPress
+_EV_MOUSE_MOVE = QEvent.Type.MouseMove
+_EV_MOUSE_BUTTON_RELEASE = QEvent.Type.MouseButtonRelease
+_EV_ENTER = QEvent.Type.Enter
+_EV_LEAVE = QEvent.Type.Leave
+_EV_SHOW = QEvent.Type.Show
+_EV_HIDE = QEvent.Type.Hide
+_MOUSE_BUTTON_LEFT = Qt.MouseButton.LeftButton
+
+
 class ClickOutsideFilter(QObject):
     """Detect clicks outside overlay safely handling application popups."""
     def __init__(self, manager: SidebarManager, parent: QObject = None):
@@ -1166,19 +1216,20 @@ class ClickOutsideFilter(QObject):
         self._manager = manager
     
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseButtonPress:
-            overlay = self._manager._overlay
-            if overlay.isVisible():
-                # Prevent hiding if a menu/combobox dropdown is actively open
-                if QApplication.activePopupWidget():
-                    return False
-                    
-                global_pos = (event.globalPosition().toPoint()
-                             if hasattr(event, 'globalPosition')
-                             else event.globalPos())
-                             
-                if not self._hit_test(global_pos):
-                    self._manager.close_overlay()
+        if event.type() is not _EV_MOUSE_BUTTON_PRESS:
+            return False
+        overlay = self._manager._overlay
+        if overlay.isVisible():
+            # Prevent hiding if a menu/combobox dropdown is actively open
+            if QApplication.activePopupWidget():
+                return False
+
+            global_pos = (event.globalPosition().toPoint()
+                         if hasattr(event, 'globalPosition')
+                         else event.globalPos())
+
+            if not self._hit_test(global_pos):
+                self._manager.close_overlay()
         return False
     
     def _hit_test(self, global_pos: QPoint) -> bool:
@@ -1205,11 +1256,13 @@ class FloatingDragTracker(QObject):
         QApplication.instance().installEventFilter(self)
     
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseMove:
-            if self._floating_widget and self._floating_widget.isVisible():
-                self._floating_widget.move_floating()
-        elif event.type() == QEvent.MouseButtonRelease:
-            if event.button() == Qt.LeftButton:
+        kind = event.type()
+        if kind is _EV_MOUSE_MOVE:
+            widget = self._floating_widget
+            if widget is not None and widget.isVisible():
+                widget.move_floating()
+        elif kind is _EV_MOUSE_BUTTON_RELEASE:
+            if event.button() is _MOUSE_BUTTON_LEFT:
                 QApplication.instance().removeEventFilter(self)
                 self.deleteLater()
         return False

@@ -35,6 +35,15 @@ logger = logging.getLogger(__name__)
 
 _z_order_counter = 0
 
+#: Event types :meth:`FramelessFloatingDockContainer.eventFilter` reacts to,
+#: taken out of ``QEvent`` once.  That filter can sit on the application, so
+#: it must not re-resolve them -- or the short-form aliases, which build the
+#: member -- for every event.  An event type is a singleton enum member, so
+#: ``is`` tests exactly what ``==`` did.
+_EV_MOUSE_BUTTON_PRESS = QEvent.Type.MouseButtonPress
+_EV_MOUSE_MOVE = QEvent.Type.MouseMove
+_EV_MOUSE_BUTTON_RELEASE = QEvent.Type.MouseButtonRelease
+
 
 class FramelessFloatingDockContainer(FloatingContainerBehaviour,
                                      FramelessLaceWindow, DockStyled):
@@ -411,7 +420,8 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
 
     def changeEvent(self, event: QEvent):
         super().changeEvent(event)
-        if (event.type() == QEvent.ActivationChange) and self.isActiveWindow():
+        kind = event.type()
+        if kind is QEvent.Type.ActivationChange and self.isActiveWindow():
             logger.debug('FloatingWidget.changeEvent QEvent.ActivationChange')
             global _z_order_counter
             _z_order_counter += 1
@@ -421,10 +431,10 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
             # held means the user has finished interacting elsewhere; end any
             # stale drag before it can jump on the next move.
             if (self._dragging_state != DragState.inactive
-                    and QApplication.mouseButtons() == Qt.NoButton):
+                    and QApplication.mouseButtons() == Qt.MouseButton.NoButton):
                 logger.debug('[FDC] ActivationChange with no button held — canceling stale drag')
                 self._cancel_stale_drag()
-        if event.type() == QEvent.WindowStateChange and self._dock_container:
+        if kind is QEvent.Type.WindowStateChange and self._dock_container:
             # Update maximize/restore icon when the OS window state changes
             for dock_area in self._dock_container.opened_dock_areas():
                 dock_area._update_title_bar_button_states()
@@ -462,7 +472,7 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
         """
         state = getattr(self, '_dragging_state', DragState.inactive)
         etype = e.type()
-        if etype == QEvent.NonClientAreaMouseButtonPress:
+        if etype is QEvent.Type.NonClientAreaMouseButtonPress:
             # Never start a dock drag from a resize border.  If a stale drag is
             # still armed (e.g. the OS move loop consumed its release), cancel
             # it now rather than letting it persist.
@@ -470,18 +480,18 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
                 logger.debug('[FDC] NonClientAreaMouseButtonPress with stale drag state %s — canceling', state)
                 self._cancel_stale_drag()
         elif state == DragState.mouse_pressed:
-            if etype == QEvent.NonClientAreaMouseButtonDblClick:
+            if etype is QEvent.Type.NonClientAreaMouseButtonDblClick:
                 logger.debug('FloatingWidget.event QEvent.NonClientAreaMouseButtonDblClick')
                 self._set_state(DragState.inactive)
-            elif etype == QEvent.Resize:
+            elif etype is QEvent.Type.Resize:
                 if not self.isMaximized():
                     self._set_state(DragState.inactive)
-            elif etype == QEvent.NonClientAreaMouseButtonRelease:
+            elif etype is QEvent.Type.NonClientAreaMouseButtonRelease:
                 # Safety net so non-drag clicks don't leave window stuck in mouse_pressed.
                 logger.debug('FloatingWidget.event QEvent.NonClientAreaMouseButtonRelease')
                 self._set_state(DragState.inactive)
         elif state == DragState.floating_widget:
-            if etype == QEvent.NonClientAreaMouseButtonRelease:
+            if etype is QEvent.Type.NonClientAreaMouseButtonRelease:
                 logger.debug('FloatingWidget.event QEvent.NonClientAreaMouseButtonRelease')
                 self._set_state(DragState.inactive)
                 QTimer.singleShot(0, self._finalize_drag)
@@ -493,6 +503,11 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
         # triggers QHideEvent. Closing widgets here incorrectly ripped them from the layout!
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # One enum construction for the whole filter: this object can sit on
+        # the application and see every event the app delivers.  An event
+        # type is a singleton member, so ``is`` tests what ``==`` did.
+        kind = event.type()
+
         # --- Frameless title-bar drag (custom mode) ------------------------
         # self.titleBar is safe this early: the frameless base assigns it just
         # before it installs this object as an app-wide filter (see the
@@ -520,17 +535,17 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
         # _handle_titlebar_drag already manages that press (it cancels any stale
         # drag and re-arms the state machine itself), so cancelling here would
         # undo the press it just armed on Windows.
-        if (event.type() == QEvent.MouseButtonPress
+        if (kind is _EV_MOUSE_BUTTON_PRESS
                 and self._dragging_state != DragState.inactive
                 and watched is not self.titleBar):
             self._cancel_stale_drag()
             return False
 
         # Dynamically clear synthetic release block upon actual mouse movement
-        if event.type() == QEvent.MouseMove:
+        if kind is _EV_MOUSE_MOVE:
             self._ignore_synthetic_release = False
 
-        if event.type() == QEvent.MouseButtonRelease:
+        if kind is _EV_MOUSE_BUTTON_RELEASE:
             
             if getattr(self, '_ignore_synthetic_release', False):
                 # A release that arrives while the synthetic-release guard is
@@ -541,7 +556,7 @@ class FramelessFloatingDockContainer(FloatingContainerBehaviour,
                 # keeps a stale mouse grab / drag state that would eat the
                 # next click — e.g. the first press of a double-click on the
                 # main window title bar ("stale" double-click-to-maximize).
-                if QApplication.mouseButtons() == Qt.NoButton:
+                if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
                     logger.debug("[FDC] Swallowed release with button up — "
                                  "real release, finalizing drag")
                     self._end_swallowed_release()

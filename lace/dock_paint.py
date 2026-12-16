@@ -13,11 +13,118 @@ from dataclasses import dataclass
 from typing import Optional, Tuple, Union
 
 from PySide6.QtCore import Qt, QRectF, QLineF, QPointF, QSizeF
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath,
+                           QPen, QPixmap, QPolygonF)
 
 from lace.enums import DockWidgetArea, OverlayMode
 
 _INV_SQRT2 = 1.0 / sqrt(2.0)
+
+# ---------------------------------------------------------------------------
+#  Caches for the static shapes
+#
+#  A tab's rounded outline, a card's rounded fill and a corner cap are the same
+#  geometry every frame: only the rect around them moves or resizes.  The path
+#  that draws them is rebuilt from Python on every paint — ``tab_path`` alone
+#  builds four arcs through ``_corner_arc`` and was called 36 times a frame in
+#  ``perf_bench.py --only resize`` — so it is cached here, keyed by everything
+#  the geometry depends on.
+#
+#  Paths, not rasters.  A cached pixmap would have to round every pixel through
+#  premultiplied alpha on the way back, which moves antialiased edges by one
+#  step out of 255 and would break the "pixel output identical" rule; the same
+#  path drawn at the same place draws exactly the same pixels.  Entries are
+#  dropped oldest-first once a cache is full, so a long session cannot grow one
+#  without bound.
+# ---------------------------------------------------------------------------
+
+class _KeyedCache:
+    """Bounded, insertion-ordered cache.
+
+    ``get`` moves an entry to the newest end, so what a full cache drops is
+    whatever a live theme has stopped asking for.  The entries here are a
+    handful of path objects each, and the keys are small tuples.
+    """
+
+    __slots__ = ("_items", "_limit", "hits", "misses")
+
+    def __init__(self, limit: int):
+        self._items: dict = {}
+        self._limit = max(1, limit)
+        #: Counters, so a test can prove the cache is actually reusing.
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key):
+        value = self._items.get(key)
+        if value is None:
+            self.misses += 1
+            return None
+        self.hits += 1
+        self._items[key] = self._items.pop(key)      # newest end
+        return value
+
+    def put(self, key, value):
+        if len(self._items) >= self._limit:
+            for stale in list(self._items)[: max(1, self._limit // 8)]:
+                del self._items[stale]
+        self._items[key] = value
+        return value
+
+    def clear(self) -> None:
+        self._items.clear()
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+#: Outline paths, keyed by their size at the origin: :func:`tab_path` and
+#: everything built on it (title bars, panel fills, borders, tabs).
+TAB_PATHS = _KeyedCache(384)
+#: Filled rounded rects, keyed the same way (:func:`rounded_path`).
+ROUNDED_PATHS = _KeyedCache(256)
+#: The three-sided outline under a ``border_below_title`` title bar.
+BOTTOM_OPEN_PATHS = _KeyedCache(128)
+#: Corner caps (:func:`rounded_corner_cap`), which cost a boolean subtraction.
+CORNER_CAP_PATHS = _KeyedCache(192)
+
+
+def tab_path(rect: QRectF, radius: float,
+             flat_edge: Optional[Qt.Edge] = Qt.Edge.BottomEdge,
+             closed: bool = True) -> QPainterPath:
+    """Cached :func:`_tab_path_build`, moved to ``rect``'s position.
+
+    The path is built once at the origin for its size and then translated for
+    each call, so the returned object is always a fresh copy and callers may
+    keep or mutate it freely.  The geometry is unchanged: a translation of an
+    outline does not change a single covered pixel, antialiasing included —
+    which is why this caches the path rather than a rendered pixmap.
+
+    Cached because the same tab, title bar and card outline are rebuilt from
+    Python on every paint: 36 ``tab_path`` calls a frame and 180
+    ``_corner_arc`` calls behind them in ``perf_bench.py --only resize``, for
+    maybe a dozen distinct sizes.
+    """
+    key = (rect.width(), rect.height(), radius, flat_edge, closed)
+    cached = TAB_PATHS.get(key)
+    if cached is None:
+        cached = TAB_PATHS.put(
+            key, _tab_path_build(QRectF(0.0, 0.0, rect.width(), rect.height()),
+                                 radius, flat_edge, closed))
+    return cached.translated(rect.left(), rect.top())
+
+
+def rounded_path(rect: QRectF, radius: float) -> QPainterPath:
+    """Cached ``QPainterPath().addRoundedRect(rect, radius, radius)``."""
+    key = (rect.width(), rect.height(), radius)
+    cached = ROUNDED_PATHS.get(key)
+    if cached is None:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0.0, 0.0, rect.width(), rect.height()),
+                            radius, radius)
+        cached = ROUNDED_PATHS.put(key, path)
+    return cached.translated(rect.left(), rect.top())
+
 
 #: The four corners in clockwise order, and the two each edge owns — also
 #: clockwise, so ``_EDGE_CORNERS[e][1]`` is where a path that skips ``e``
@@ -60,9 +167,9 @@ def _corner_arc(rect: QRectF, radius: float,
             QPointF(left + r, bottom), QPointF(left, bottom))
 
 
-def tab_path(rect: QRectF, radius: float,
-             flat_edge: Optional[Qt.Edge] = Qt.Edge.BottomEdge,
-             closed: bool = True) -> QPainterPath:
+def _tab_path_build(rect: QRectF, radius: float,
+                    flat_edge: Optional[Qt.Edge] = Qt.Edge.BottomEdge,
+                    closed: bool = True) -> QPainterPath:
     """Path for a tab whose corners on ``flat_edge`` stay square.
 
     The general form behind every tab outline in Lace.  ``flat_edge`` is the
@@ -135,6 +242,37 @@ def corner_cap_path(rect: QRectF, keep: QPainterPath) -> QPainterPath:
     return cap.subtracted(keep)
 
 
+def rounded_corner_cap(rect: QRectF, radius: float, *,
+                       inset: float = 0.0,
+                       corners: Tuple[str, ...] = _CLOCKWISE) -> QPainterPath:
+    """Cached :func:`corner_cap_path` against a rounded rect of the same size.
+
+    The usual shape — "everything outside the card's rounded edge" — as one
+    call, so the boolean subtraction behind it is done once per size instead
+    of once per paint.  ``inset`` pulls the rounded shape in by that much
+    before subtracting, which is how the outline overlay caps its own border:
+    its rounded edge sits half a pen width inside the widget.
+    ``corners`` selects which corners are rounded, for the two-arc shapes.
+
+    Cached by size and rounded at the origin, then translated, so the geometry
+    is unchanged and the returned path is a fresh copy.
+    """
+    key = (rect.width(), rect.height(), radius, inset, corners)
+    cached = CORNER_CAP_PATHS.get(key)
+    if cached is None:
+        local = QRectF(0.0, 0.0, rect.width(), rect.height())
+        if corners == _CLOCKWISE:
+            keep = rounded_path(local.adjusted(inset, inset, -inset, -inset),
+                                max(0.0, radius - inset))
+        else:
+            keep = tab_path(local.adjusted(inset, inset, -inset, -inset),
+                            max(0.0, radius - inset),
+                            Qt.Edge.TopEdge if corners[0].startswith("bottom")
+                            else Qt.Edge.BottomEdge, closed=True)
+        cached = CORNER_CAP_PATHS.put(key, corner_cap_path(local, keep))
+    return cached.translated(rect.left(), rect.top())
+
+
 def paint_corner_cap(p: QPainter, cap: QPainterPath, backdrop: QColor) -> None:
     """Fill ``cap`` with ``backdrop``, antialiased.
 
@@ -167,23 +305,29 @@ def bottom_open_path(rect: QRectF, radius: float) -> QPainterPath:
     card's radius. Stroked, it outlines a panel whose top edge is closed by
     something else — the rule under a dock area's title bar.
     """
-    path = QPainterPath()
-    r = max(0.0, radius)
-    left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
-    if r <= 0:
-        path.moveTo(left, top)
-        path.lineTo(left, bottom)
-        path.lineTo(right, bottom)
-        path.lineTo(right, top)
-        return path
-    d = 2.0 * r
-    path.moveTo(left, top)
-    path.lineTo(left, bottom - r)
-    path.arcTo(left, bottom - d, d, d, 180.0, 90.0)          # bottom-left
-    path.lineTo(right - r, bottom)
-    path.arcTo(right - d, bottom - d, d, d, 270.0, 90.0)     # bottom-right
-    path.lineTo(right, top)
-    return path
+    key = (rect.width(), rect.height(), radius)
+    cached = BOTTOM_OPEN_PATHS.get(key)
+    if cached is None:
+        width, height = rect.width(), rect.height()
+        r = max(0.0, radius)
+        path = QPainterPath()
+        top = 0.0
+        bottom, right = height, width
+        if r <= 0:
+            path.moveTo(0.0, top)
+            path.lineTo(0.0, bottom)
+            path.lineTo(right, bottom)
+            path.lineTo(right, top)
+        else:
+            d = 2.0 * r
+            path.moveTo(0.0, top)
+            path.lineTo(0.0, bottom - r)
+            path.arcTo(0.0, bottom - d, d, d, 180.0, 90.0)          # bottom-left
+            path.lineTo(right - r, bottom)
+            path.arcTo(right - d, bottom - d, d, d, 270.0, 90.0)    # bottom-right
+            path.lineTo(right, top)
+        cached = BOTTOM_OPEN_PATHS.put(key, path)
+    return cached.translated(rect.left(), rect.top())
 
 
 def top_open_path(rect: QRectF, radius: float) -> QPainterPath:
@@ -233,6 +377,13 @@ class ChromeTokens:
         return chrome_content_margin(self.border_width, self.radius)
 
 
+def _rect_path(rect: QRectF) -> QPainterPath:
+    """A rectangular :class:`QPainterPath` (``hole`` may be given as a rect)."""
+    path = QPainterPath()
+    path.addRect(rect)
+    return path
+
+
 def paint_panel_bg(p: QPainter, rect: QRectF, c: ChromeTokens,
                    header: Optional[Tuple[float, QColor, Optional[Union[QRectF, QPainterPath]]]] = None) -> None:
     """Paint only the filled background of a rounded panel.
@@ -252,21 +403,36 @@ def paint_panel_bg(p: QPainter, rect: QRectF, c: ChromeTokens,
     radius = max(0.0, c.radius - inset)
 
     if c.bg is not None and c.bg.alpha() > 0:
-        path = QPainterPath()
-        path.addRoundedRect(r, radius, radius)
+        path = rounded_path(r, radius)
         p.fillPath(path, c.bg)
         if header is not None and header[1].alpha() == 255 and header[0] > r.top():
             bottom, colour, hole = header
-            band = QPainterPath()
-            band.addRect(QRectF(rect.left(), rect.top(), rect.width(), bottom - rect.top()))
-            if hole is not None:
-                if isinstance(hole, QPainterPath):
-                    cut = hole
-                else:
-                    cut = QPainterPath()
-                    cut.addRect(hole)
-                band = band.subtracted(cut)
-            p.fillPath(path.intersected(band), colour)
+            # The band is a horizontal slice off the top of the card, so the
+            # slice of the rounded outline inside it is just the two top arcs
+            # and a straight bottom edge: an intersection of the whole card
+            # path with the band computes that shape over the card's full area,
+            # which is what made this the most expensive call in a resize frame.
+            # Building the slice directly is the same geometry (same arcs, same
+            # straight edges, so the same antialiased pixels) for a path that
+            # already comes out of a cache.  A band shorter than the radius
+            # would have its arcs overlap, and there the old intersection is
+            # still the right shape.
+            height = bottom - r.top()
+            if 0.0 < height and height >= radius > 0.0:
+                band = top_rounded_path(
+                    QRectF(r.left(), r.top(), r.width(), height), radius)
+                if hole is not None:
+                    cut = hole if isinstance(hole, QPainterPath) else _rect_path(hole)
+                    band = band.subtracted(cut)
+            else:
+                band = QPainterPath()
+                band.addRect(QRectF(rect.left(), rect.top(), rect.width(),
+                                    bottom - rect.top()))
+                if hole is not None:
+                    cut = hole if isinstance(hole, QPainterPath) else _rect_path(hole)
+                    band = band.subtracted(cut)
+                band = path.intersected(band)
+            p.fillPath(band, colour)
 
 
 def paint_panel_border(p: QPainter, rect: QRectF, c: ChromeTokens,
@@ -309,8 +475,7 @@ def paint_panel_border(p: QPainter, rect: QRectF, c: ChromeTokens,
     else:
         inset = (w / 2.0) + 0.5
         r = QRectF(rect).adjusted(inset, inset, -inset, -inset)
-        path = QPainterPath()
-        path.addRoundedRect(r, max(0.0, c.radius - inset), max(0.0, c.radius - inset))
+        path = rounded_path(r, max(0.0, c.radius - inset))
 
     p.setPen(QPen(border_col, w))
     p.setBrush(Qt.NoBrush)

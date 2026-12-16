@@ -364,15 +364,23 @@ class LaceStandardTitleBar(StandardTitleBar):
                 bg = sm.get(DockStyleCategory.TITLE_BAR, "bg_normal")
         except Exception:
             bg = None
+        # A QColor either way: palette().window() is a QBrush, which has no
+        # alpha() for the opaque test below.
+        fill = QColor(bg) if bg is not None else self.palette().window().color()
         try:
             painter = QPainter(self)
-            if bg is not None:
-                painter.fillRect(self.rect(), QColor(bg))
-            else:
-                painter.fillRect(self.rect(), self.palette().window())
+            painter.fillRect(self.rect(), fill)
             painter.end()
         except (RuntimeError, TypeError, ValueError):
             pass
+        # This bar is one flat fill of its whole rect, so an opaque colour
+        # means nothing behind it needs painting.  Set from the colour in use,
+        # so a translucent theme keeps compositing.
+        if fill.alpha() == 255:
+            if not self.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent):
+                self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        elif self.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent):
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
         super().paintEvent(event)
 
     # -- button state ----------------------------------------------------
@@ -392,7 +400,7 @@ class LaceStandardTitleBar(StandardTitleBar):
         clears it by accident, which made this intermittent rather than
         permanent.  Clearing it here does not depend on that side effect.
         """
-        if (event.type() == QEvent.MouseButtonRelease
+        if (event.type() is QEvent.Type.MouseButtonRelease
                 and isinstance(watched, TitleBarButton)):
             watched.setState(TitleBarButtonState.HOVER if watched.underMouse()
                              else TitleBarButtonState.NORMAL)

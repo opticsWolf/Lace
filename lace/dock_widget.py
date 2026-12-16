@@ -25,8 +25,10 @@ from lace.dock_theme import DockStyleCategory, resolve_dock_colors, build_dock_p
 from lace.enums import (DockWidgetFeature, WidgetState, ToggleViewActionMode,
                     InsertMode)
 from lace.util import find_parent, emit_top_level_event_for_widget
-from lace.dock_chrome import CornerCap, backdrop_color, has_native_child
-from lace.dock_paint import bottom_rounded_path, chrome_content_margin, corner_cap_path
+from lace.dock_chrome import (_BACKDROP_MOVES, CornerCap, backdrop_color,
+                              has_native_child, invalidate_backdrop_cache)
+from lace.dock_paint import (bottom_rounded_path, chrome_content_margin,
+                             rounded_corner_cap)
 
 if TYPE_CHECKING:
     from lace import DockAreaWidget, DockManager, DockWidgetTab
@@ -555,7 +557,7 @@ class DockWidget(QFrame, DockStyled):
             self.set_toolbar_floating_style(is_large_context)
 
     def event(self, e: QEvent) -> bool:
-        if e.type() == QEvent.WindowTitleChange:
+        if e.type() is QEvent.Type.WindowTitleChange:
             title = self.windowTitle()
             if self._tab_widget:
                 self._tab_widget.set_text(title)
@@ -650,7 +652,7 @@ class DockWidget(QFrame, DockStyled):
     def paintEvent(self, event) -> None:
         from PySide6.QtGui import QPainter
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         bg = self.palette().color(QPalette.ColorRole.Window)
         if bg.alpha() > 0:
             if getattr(self, "_bottom_radius", 0.0) > 0.0:
@@ -662,6 +664,15 @@ class DockWidget(QFrame, DockStyled):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._restack_cap()
+
+    def changeEvent(self, event) -> None:
+        # The backdrop its corner cap paints is an ancestor's colour, so a
+        # palette change under it (a host app restyling, a parent's palette)
+        # invalidates the memoised answer even without a theme apply, and so
+        # does a reparent (docked elsewhere, floated) under the same palette.
+        if event.type() in _BACKDROP_MOVES:
+            invalidate_backdrop_cache()
+        super().changeEvent(event)
 
     def childEvent(self, event) -> None:
         super().childEvent(event)
@@ -694,9 +705,12 @@ class DockWidget(QFrame, DockStyled):
             return None
         key = (geo, radius)
         if key != self._cap_key:
-            rect = QRectF(geo)
             self._cap_key = key
-            self._cap = corner_cap_path(rect, bottom_rounded_path(rect, radius))
+            # Only the bottom two corners are rounded here, and the cap is
+            # cached by size, so a resize does one boolean subtraction per
+            # distinct size instead of one per frame.
+            self._cap = rounded_corner_cap(QRectF(geo), radius,
+                                           corners=("bottom_left", "bottom_right"))
         return self._cap, backdrop_color(self)
 
     def _resolve_corner_clip(self) -> str:

@@ -244,7 +244,7 @@ class VerticalTabButton(QToolButton, DockStyled):
         self.context_menu_requested.emit(self, self.mapToGlobal(pos))
     
     def mousePressEvent(self, ev: QMouseEvent):
-        if ev.button() == Qt.MiddleButton:
+        if ev.button() == Qt.MouseButton.MiddleButton:
             # Middle click to close/unpin
             self.close_requested.emit(self)
         super().mousePressEvent(ev)
@@ -316,7 +316,7 @@ class VerticalTabButton(QToolButton, DockStyled):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # 1+2. Background/hover + selection indicator + outline via the shared
         # paint_tab (the vertical sidebar indicator hugs a Left/Right edge).
@@ -384,7 +384,7 @@ class VerticalTabButton(QToolButton, DockStyled):
             
         # Draw Text
         text_rect = QRect(int(current_x), 0, int(text_w), int(r_height))
-        p.drawText(text_rect, Qt.AlignCenter, self._text)
+        p.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, self._text)
         
         p.restore()
         
