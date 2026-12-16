@@ -291,6 +291,7 @@ See the [Architecture Documentation](docs/ARCHITECTURE.md) for a complete module
 | [**Architecture**](docs/ARCHITECTURE.md) | Complete system architecture — all modules, classes, signals, and data flow |
 | [**Theming & Geometry**](docs/theming_and_geometry.md) | ThemeSpec tokens, titlebar flushness, reactive borders, content margin |
 | [**Enum Mapping**](docs/enum_mapping.md) | Comprehensive mapping of all enumerations and flags with wiring status |
+| [**PySide6 Performance**](docs/PYSIDE_PERFORMANCE.md) | Diagnosing UI lag and speeding up PySide6 apps — profiling, threads, repaints, painting |
 | [**Archive**](docs/archive/) | Historical reviews, plans and investigations, kept for provenance |
 
 ---
