@@ -377,6 +377,13 @@ class ChromeTokens:
         return chrome_content_margin(self.border_width, self.radius)
 
 
+def _rect_path(rect: QRectF) -> QPainterPath:
+    """A rectangular :class:`QPainterPath` (``hole`` may be given as a rect)."""
+    path = QPainterPath()
+    path.addRect(rect)
+    return path
+
+
 def paint_panel_bg(p: QPainter, rect: QRectF, c: ChromeTokens,
                    header: Optional[Tuple[float, QColor, Optional[Union[QRectF, QPainterPath]]]] = None) -> None:
     """Paint only the filled background of a rounded panel.
@@ -400,16 +407,32 @@ def paint_panel_bg(p: QPainter, rect: QRectF, c: ChromeTokens,
         p.fillPath(path, c.bg)
         if header is not None and header[1].alpha() == 255 and header[0] > r.top():
             bottom, colour, hole = header
-            band = QPainterPath()
-            band.addRect(QRectF(rect.left(), rect.top(), rect.width(), bottom - rect.top()))
-            if hole is not None:
-                if isinstance(hole, QPainterPath):
-                    cut = hole
-                else:
-                    cut = QPainterPath()
-                    cut.addRect(hole)
-                band = band.subtracted(cut)
-            p.fillPath(path.intersected(band), colour)
+            # The band is a horizontal slice off the top of the card, so the
+            # slice of the rounded outline inside it is just the two top arcs
+            # and a straight bottom edge: an intersection of the whole card
+            # path with the band computes that shape over the card's full area,
+            # which is what made this the most expensive call in a resize frame.
+            # Building the slice directly is the same geometry (same arcs, same
+            # straight edges, so the same antialiased pixels) for a path that
+            # already comes out of a cache.  A band shorter than the radius
+            # would have its arcs overlap, and there the old intersection is
+            # still the right shape.
+            height = bottom - r.top()
+            if 0.0 < height and height >= radius > 0.0:
+                band = top_rounded_path(
+                    QRectF(r.left(), r.top(), r.width(), height), radius)
+                if hole is not None:
+                    cut = hole if isinstance(hole, QPainterPath) else _rect_path(hole)
+                    band = band.subtracted(cut)
+            else:
+                band = QPainterPath()
+                band.addRect(QRectF(rect.left(), rect.top(), rect.width(),
+                                    bottom - rect.top()))
+                if hole is not None:
+                    cut = hole if isinstance(hole, QPainterPath) else _rect_path(hole)
+                    band = band.subtracted(cut)
+                band = path.intersected(band)
+            p.fillPath(band, colour)
 
 
 def paint_panel_border(p: QPainter, rect: QRectF, c: ChromeTokens,

@@ -186,6 +186,20 @@ def _create_default_schema(category: DockStyleCategory) -> Any:
     return schema
 
 
+def _invalidate_derived_caches() -> None:
+    """Drop the colour-derived caches other modules keep, before a broadcast.
+
+    ``dock_chrome.backdrop_color`` memoises "the colour behind this widget",
+    an ancestor's chrome fill, on every widget that paints a corner cap.  Only
+    a theme change can move it, and this runs on the way into every one — the
+    whole-theme path and the single-category one — so no subscriber has to
+    remember to ask.  Imported here rather than at module scope: dock_chrome
+    imports the style categories, and the manager is the lower layer.
+    """
+    from lace.dock_chrome import invalidate_backdrop_cache
+    invalidate_backdrop_cache()
+
+
 class DockStyleManager(QObject):
     """
     Central manager for visual styles across the docking framework.
@@ -322,6 +336,7 @@ class DockStyleManager(QObject):
         signal consumers see exactly what they saw before.
         """
         pending: Dict[int, list] = {}
+        _invalidate_derived_caches()
         for category in DockStyleCategory:
             qt_changes = self.get_all(category)
             self.style_changed.emit(category, qt_changes)
@@ -420,6 +435,7 @@ class DockStyleManager(QObject):
 
     def _notify_subscribers(self, category: DockStyleCategory, changes: Dict[str, Any]) -> None:
         """Internal helper to safely broadcast updates to all listeners."""
+        _invalidate_derived_caches()
         self.style_changed.emit(category, changes)
         for subscriber in list(self._subscribers[category]):
             self._dispatch(subscriber, category, changes)

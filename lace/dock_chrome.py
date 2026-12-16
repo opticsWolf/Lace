@@ -25,6 +25,18 @@ from lace.util import start_drag_distance
 #: access.  Resolved once here instead.
 _AA = QPainter.RenderHint.Antialiasing
 
+#: Bumped by every theme or palette change, so a :func:`backdrop_color` answer
+#: cached on a widget is never handed out across one.  ``DockStyleManager``
+#: bumps it from its two broadcast paths, and the widgets that paint a backdrop
+#: bump it on their own ``PaletteChange``.
+_BACKDROP_GENERATION = 0
+
+
+def invalidate_backdrop_cache() -> None:
+    """Forget every :func:`backdrop_color` answer cached on a widget."""
+    global _BACKDROP_GENERATION
+    _BACKDROP_GENERATION += 1
+
 
 class DragDetector(QObject):
     """Emits :attr:`drag_started` once the pointer moves past the drag
@@ -395,7 +407,23 @@ def backdrop_color(widget: QWidget) -> QColor:
     An ancestor that paints its own chrome says so through ``chrome_fill()``;
     otherwise the first one that auto-fills, or the window. A translucent
     window has nothing behind it, so the answer is transparent.
+
+    Memoised on the widget, because resolving it walks the parent chain and
+    copies a palette per ancestor — 30 µs, twelve times a frame in
+    ``perf_bench.py --only resize`` for a colour that only a theme or palette
+    change can move. :func:`invalidate_backdrop_cache` is what moves it;
+    ``DockStyleManager`` calls that from its two broadcast paths.
     """
+    cached = getattr(widget, "_backdrop_cache", None)
+    if cached is not None and cached[0] is _BACKDROP_GENERATION:
+        return QColor(cached[1])
+    colour = _resolve_backdrop(widget)
+    widget._backdrop_cache = (_BACKDROP_GENERATION, QColor(colour))
+    return colour
+
+
+def _resolve_backdrop(widget: QWidget) -> QColor:
+    """:func:`backdrop_color`'s walk; see it for the caching."""
     w = widget.parentWidget()
     while w is not None:
         fill = getattr(w, "chrome_fill", None)
@@ -558,6 +586,14 @@ class ChromeFrame(QFrame):
             if hasattr(self, "_border_overlay") and self._border_overlay is not None:
                 self._border_overlay.update()
             self.update()
+
+    def changeEvent(self, event) -> None:
+        # The backdrop a cap paints is an ancestor's colour, and a palette
+        # change (the host app restyling itself, a palette set on a parent)
+        # moves it without a theme apply.
+        if event.type() is QEvent.Type.PaletteChange:
+            invalidate_backdrop_cache()
+        super().changeEvent(event)
 
     def chrome(self) -> ChromeTokens:
         return self._chrome
