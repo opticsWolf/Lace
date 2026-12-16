@@ -424,7 +424,34 @@ class SidebarManager(QObject):
         qapp = QApplication.instance()
         if qapp:
             self._click_filter = ClickOutsideFilter(self, parent=self)
-            qapp.installEventFilter(self._click_filter)
+            # Not installed yet: an application-wide filter is charged for
+            # every event in the window (a resize frame delivers ~1600), and
+            # this one has nothing to do while the overlay is hidden.  The
+            # overlay's Show/Hide — the same gate the Escape shortcut uses —
+            # installs and removes it.
+            self._click_filter_installed = False
+            self._sync_click_filter(self._overlay.isVisible())
+
+    def _sync_click_filter(self, wanted: bool) -> None:
+        """Install the outside-click filter on the application, or take it off.
+
+        Only meaningful while the overlay is up: its handler returns on its
+        first line when nothing is showing, so an installed filter is pure
+        per-event cost the rest of the time.  Show/Hide is the one gate every
+        show and hide path (hover, click, toggle, drag-out, animation
+        completion) already goes through.
+        """
+        click_filter = getattr(self, "_click_filter", None)
+        qapp = QApplication.instance()
+        if click_filter is None or qapp is None:
+            return
+        installed = self._click_filter_installed
+        if wanted and not installed:
+            self._click_filter_installed = True
+            qapp.installEventFilter(click_filter)
+        elif not wanted and installed:
+            self._click_filter_installed = False
+            qapp.removeEventFilter(click_filter)
     
     @property
     def _hide_timer(self):
@@ -517,9 +544,14 @@ class SidebarManager(QObject):
                 self._hover_controller.on_overlay_leave()
             elif kind is _EV_SHOW:
                 self._keyboard.set_escape_enabled(True)
+                self._sync_click_filter(True)
             elif kind is _EV_HIDE:
                 self._hover_controller.on_overlay_hidden()
                 self._keyboard.set_escape_enabled(False)
+                # Deferred: a click outside closes the overlay, so this can run
+                # from inside the click filter's own handler, and Qt does not
+                # want a filter list mutated while it walks one.
+                QTimer.singleShot(0, self, lambda: self._sync_click_filter(False))
         return False
     
     def add_sidebar(self, area: DockWidgetArea) -> SideTabBar:
