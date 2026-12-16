@@ -29,6 +29,7 @@ from typing import Callable, Dict, Optional
 
 from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QProxyStyle, QStyle, QStyleFactory,
                                QWidget)
+from PySide6.QtCore import QSize
 
 from lace.style import (_buttons, _chrome, _containers, _inputs, _popup, _primitives,
                         _range, _rounded_area)
@@ -39,6 +40,17 @@ CONTRAST_LEVELS = tuple(CONTRAST_TARGETS["ui"])
 
 PM = QStyle.PixelMetric
 CC = QStyle.ComplexControl
+CT = QStyle.ContentsType
+
+#: Metrics the base style (Fusion) answers from the metric and the widget's
+#: class alone: no option, no palette, no font.  A resize frame asks for each of
+#: them over and over — every scroll bar in the desk recomputes its geometry, and
+#: each recomputation queries these — so the answer is memoised for the life of
+#: a theme generation instead of crossing into C++ every time.
+#: ``perf_bench.py --only resize --lace-style``: ~220 of these calls a frame.
+MEMO_METRICS = frozenset((PM.PM_ScrollBarSliderMin, PM.PM_ScrollView_ScrollBarOverlap))
+#: Cap on the memo, so a stream of throwaway widget classes cannot grow it.
+MEMO_LIMIT = 256
 
 
 def _merge(*tables: Dict) -> Dict:
@@ -77,6 +89,13 @@ class LaceStyle(QProxyStyle):
         self.outline_contrast = "auto"
         self._weekend_tint = _chrome.WeekendTint(self)
         self._popup_shift = _popup.ShadowShift(self)
+        #: ``(widget class, metric | contents type, ...) -> answer`` for the
+        #: queries only a theme generation can change — see
+        #: :attr:`MEMO_METRICS`.  Emptied by every :meth:`set_tokens`.
+        self._answers: Dict = {}
+        #: Bumped whenever :attr:`_answers` is emptied, so a test can prove the
+        #: invalidation happened.
+        self._answer_generation = 0
         self.set_tokens(control_radius=control_radius, scrollbar=scrollbar, contrast=contrast,
                         focus_width=focus_width, outline_strength=outline_strength,
                         splitter_length=splitter_length, field_outline=field_outline,
@@ -133,6 +152,17 @@ class LaceStyle(QProxyStyle):
                 raise ValueError(f"outline_contrast must be 'auto' or one of {CONTRAST_LEVELS}, "
                                  f"got {outline_contrast!r}")
             self.outline_contrast = outline_contrast
+        self._forget_answers()
+
+    def _forget_answers(self) -> None:
+        """Empty the memoised base-style answers; starts a new generation.
+
+        A token can move an answer LaceStyle only passes through — the
+        scrollbar extent decides a scroll bar's ``sizeFromContents``, the
+        splitter length its handle's width — so no cached answer survives one.
+        """
+        self._answers.clear()
+        self._answer_generation += 1
 
     @property
     def ui_ratio(self) -> float:
@@ -202,8 +232,25 @@ class LaceStyle(QProxyStyle):
         return super().subControlRect(control, option, sub_control, widget)
 
     def sizeFromContents(self, type_, option, size, widget=None):
+        if type_ == CT.CT_ScrollBar:
+            # Fusion adds the scrollbar extent to the handle's own size, along
+            # the bar's axis: nothing else moves it, so the answer is the same
+            # for every scroll bar of a class until the theme changes.
+            # ``orientation`` is an attribute on a QStyleOptionSlider (PySide6
+            # exposes the field, not a getter).
+            key = ("c", None if widget is None else widget.__class__,
+                   getattr(option, "orientation", None),
+                   size.width(), size.height())
+            answers = self._answers
+            try:
+                return QSize(answers[key])      # a QSize is mutable: hand out a copy
+            except KeyError:
+                value = super().sizeFromContents(type_, option, size, widget)
+            if len(answers) < MEMO_LIMIT:
+                answers[key] = QSize(value)
+            return value
         size = super().sizeFromContents(type_, option, size, widget)
-        if type_ == QStyle.ContentsType.CT_MenuItem:
+        if type_ == CT.CT_MenuItem:
             return _containers.menu_section_size(self, option, size) or size
         return size
 
@@ -214,6 +261,16 @@ class LaceStyle(QProxyStyle):
         if (metric == PM.PM_ScrollBarExtent and self._own_scrollbar()
                 and not isinstance(widget, QComboBox)):
             return _primitives.SCROLLBAR_EXTENT[self.scrollbar]
+        if metric in MEMO_METRICS:
+            key = (None if widget is None else widget.__class__, metric)
+            answers = self._answers
+            try:
+                return answers[key]
+            except KeyError:
+                value = super().pixelMetric(metric, option, widget)
+            if len(answers) < MEMO_LIMIT:
+                answers[key] = value
+            return value
         if metric == PM.PM_MenuButtonIndicator:
             # More room on each side of a split button's chevron.
             return super().pixelMetric(metric, option, widget) + 2 * _buttons.SPLIT_PAD
